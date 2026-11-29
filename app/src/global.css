@@ -1,0 +1,11 @@
+/* Web / app do Mac: tema escuro e comportamento de app (sem seleção de texto) */
+html, body { color-scheme: dark; background: #060609; }
+body { -webkit-user-select: none; user-select: none; -webkit-font-smoothing: antialiased; }
+input, textarea { -webkit-user-select: text; user-select: text; }
+html.desktop, html.desktop body, html.desktop #root { background: transparent; }
+/* barras de rolagem discretas, como no macOS */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background-color: rgba(255,255,255,0.24); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+*:focus { outline: none; }

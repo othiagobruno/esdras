@@ -1,0 +1,16 @@
+{
+  "name": "esdras-api",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "go run github.com/syumai/workers-go/cmd/workers-assets-gen -mode=go && GOOS=js GOARCH=wasm go build -ldflags='-s -w' -o ./build/app.wasm .",
+    "dev": "wrangler dev --var SEPARATOR:mock",
+    "db:migrate:local": "wrangler d1 migrations apply esdras-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply esdras-db --remote",
+    "deploy": "wrangler deploy",
+    "test": "GOOS=js GOARCH=wasm go vet . && go test ./..."
+  },
+  "devDependencies": {
+    "wrangler": "^4.40.0"
+  }
+}

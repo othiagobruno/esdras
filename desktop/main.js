@@ -1,0 +1,105 @@
+// Esdras para Mac — janela Electron que carrega o build web do app Expo.
+const { app, BrowserWindow, Menu, nativeTheme, net, protocol, shell } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const { pathToFileURL } = require('node:url');
+
+const WEB_DIR = path.join(__dirname, 'web');
+const SCHEME = 'app';
+const HOST = 'esdras';
+
+// Protocolo próprio (app://esdras/...) para servir os arquivos com rotas de SPA,
+// fetch/stream e origem segura (necessário para áudio e localStorage).
+protocol.registerSchemesAsPrivileged([
+  { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
+]);
+
+function resolveFile(urlPath) {
+  const clean = decodeURIComponent(urlPath.split('?')[0]).replace(/^\/+/, '');
+  const target = path.normalize(path.join(WEB_DIR, clean));
+  if (!target.startsWith(WEB_DIR)) return null; // impede sair da pasta
+  if (clean && fs.existsSync(target) && fs.statSync(target).isFile()) return target;
+  return path.join(WEB_DIR, 'index.html'); // rotas do expo-router caem no index
+}
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 900,
+    minHeight: 620,
+    title: 'Esdras',
+    // vidro nativo do macOS atrás da barra lateral (o conteúdo principal é opaco)
+    vibrancy: 'sidebar',
+    visualEffectState: 'active',
+    backgroundColor: '#00000000',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 18, y: 18 },
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  win.once('ready-to-show', () => win.show());
+
+  // links externos abrem no navegador padrão
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith(`${SCHEME}://`)) {
+      e.preventDefault();
+      if (/^https?:/i.test(url)) shell.openExternal(url);
+    }
+  });
+
+  win.loadURL(`${SCHEME}://${HOST}/`);
+  return win;
+}
+
+function buildMenu() {
+  const template = [
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    {
+      label: 'Visualizar',
+      submenu: [{ role: 'reload', label: 'Recarregar' }, { role: 'togglefullscreen', label: 'Tela cheia' }, { type: 'separator' }, { role: 'toggleDevTools', label: 'Ferramentas do desenvolvedor' }],
+    },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+app.whenReady().then(() => {
+  // app sempre escuro: o vidro da barra lateral (vibrancy) segue o tema da janela
+  nativeTheme.themeSource = 'dark';
+  protocol.handle(SCHEME, (request) => {
+    const { pathname } = new URL(request.url);
+    const file = resolveFile(pathname);
+    if (!file) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+
+  // Downloads (faixas e mix exportado): o Electron abre o diálogo "Salvar como".
+  app.on('web-contents-created', (_e, contents) => {
+    contents.session.on('will-download', (_ev, item) => {
+      item.setSaveDialogOptions({ title: 'Salvar áudio', defaultPath: item.getFilename() });
+    });
+  });
+
+  buildMenu();
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

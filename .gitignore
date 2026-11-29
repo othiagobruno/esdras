@@ -1,0 +1,25 @@
+# dependências e builds
+node_modules/
+dist/
+web-build/
+.expo/
+.wrangler/
+.venv/
+__pycache__/
+desktop/web/
+desktop/dist/
+
+# segredos e configurações locais
+.env
+.env.*
+!.env.example
+.dev.vars
+*.local
+.claude/settings.local.json
+
+# Firebase CLI
+firebase/.firebase/
+firebase-debug.log
+
+# sistema
+.DS_Store

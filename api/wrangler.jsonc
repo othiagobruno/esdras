@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "esdras-api",
+  "main": "./build/worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "build": { "command": "npm run build" },
+  "observability": { "enabled": true },
+  "limits": { "cpu_ms": 60000 },
+  "vars": {
+    "SEPARATOR": "container",
+    "REPLICATE_MODEL": "cjwbw/demucs",
+    "DEMUCS_MODEL": "htdemucs_6s",
+    "MAX_UPLOAD_MB": "60",
+    "PBKDF2_ITERATIONS": "60000",
+    "PUBLIC_BASE_URL": "https://esdras-api.inside-tech.workers.dev",
+    // chave Web pública do projeto Firebase esdras-app-4ead (login com e-mail e senha)
+    "FIREBASE_API_KEY": "AIzaSyBQKVRsexWZSCE9on-gtJy0bkEEUUgwYDY"
+  },
+  "triggers": { "crons": ["*/2 * * * *"] },
+  "services": [{ "binding": "YTDL", "service": "esdras-ytdl" }],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "esdras-audio" }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "esdras-db",
+      "database_id": "bd57645c-f2f0-4e51-a52e-29bb4be39044",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

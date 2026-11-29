@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2B1F63"/>
+      <stop offset="0.55" stop-color="#120E26"/>
+      <stop offset="1" stop-color="#07070C"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.18" r="0.75">
+      <stop offset="0" stop-color="#8B6BFF" stop-opacity="0.55"/>
+      <stop offset="0.6" stop-color="#7C5CFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#7C5CFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E4DDFF"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="cuts">
+      <rect width="1024" height="1024" fill="white"/>
+      <rect x="0" y="424" width="1024" height="16" fill="black"/>
+      <rect x="0" y="584" width="1024" height="16" fill="black"/>
+    </mask>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+    <clipPath id="sq"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  </g>
+  <g clip-path="url(#sq)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#glow)"/>
+    <!-- brilho suave atrás da onda -->
+    <g opacity="0.35" filter="url(#soft)" fill="#9B7CFF" mask="url(#cuts)">
+      <rect x="221" y="392" width="38" height="240" rx="19"/>
+      <rect x="289" y="342" width="38" height="340" rx="19"/>
+      <rect x="357" y="287" width="38" height="450" rx="19"/>
+      <rect x="425" y="227" width="38" height="570" rx="19"/>
+      <rect x="493" y="182" width="38" height="660" rx="19"/>
+      <rect x="561" y="227" width="38" height="570" rx="19"/>
+      <rect x="629" y="287" width="38" height="450" rx="19"/>
+      <rect x="697" y="342" width="38" height="340" rx="19"/>
+      <rect x="765" y="392" width="38" height="240" rx="19"/>
+    </g>
+    <g fill="url(#wave)" mask="url(#cuts)">
+      <rect x="221" y="392" width="38" height="240" rx="19"/>
+      <rect x="289" y="342" width="38" height="340" rx="19"/>
+      <rect x="357" y="287" width="38" height="450" rx="19"/>
+      <rect x="425" y="227" width="38" height="570" rx="19"/>
+      <rect x="493" y="182" width="38" height="660" rx="19"/>
+      <rect x="561" y="227" width="38" height="570" rx="19"/>
+      <rect x="629" y="287" width="38" height="450" rx="19"/>
+      <rect x="697" y="342" width="38" height="340" rx="19"/>
+      <rect x="765" y="392" width="38" height="240" rx="19"/>
+    </g>
+    <rect x="100" y="100" width="824" height="412" fill="url(#shine)"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="185" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="3"/>
+</svg>

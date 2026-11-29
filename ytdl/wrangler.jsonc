@@ -1,0 +1,48 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "esdras-ytdl",
+  "main": "src/index.ts",
+  // acessado só pela API via service binding
+  "workers_dev": false,
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  // Em dev local sem Docker: defina DEV_CONTAINER_URL no .dev.vars e rode o server.py localmente.
+  "dev": { "enable_containers": false },
+  "containers": [
+    {
+      "class_name": "YtdlContainer",
+      "image": "./container/Dockerfile",
+      "instance_type": "standard-3",
+      "max_instances": 5
+    },
+    {
+      "class_name": "SeparatorContainer",
+      "image": "./separator/Dockerfile",
+      "instance_type": "standard-4",
+      "max_instances": 3
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "class_name": "YtdlContainer", "name": "YTDL" },
+      { "class_name": "SeparatorContainer", "name": "SEPARATOR" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["YtdlContainer"] },
+    { "tag": "v2", "new_sqlite_classes": ["SeparatorContainer"] }
+  ],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "esdras-audio" }],
+  "queues": {
+    "producers": [{ "binding": "IMPORT_QUEUE", "queue": "esdras-imports" }],
+    "consumers": [
+      { "queue": "esdras-imports", "max_batch_size": 1, "max_concurrency": 5, "max_retries": 3 }
+    ]
+  },
+  "services": [{ "binding": "API", "service": "esdras-api" }],
+  "vars": {
+    "MAX_DURATION_SEC": "1200",
+    "CONTAINER_INSTANCES": "4",
+    "SEPARATOR_INSTANCES": "3"
+  }
+}

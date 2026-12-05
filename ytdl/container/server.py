@@ -8,6 +8,11 @@ Rotas (todas exigem o header X-Internal-Token quando INTERNAL_TOKEN está defini
   POST /process   {"op": "pitch", "url", "semitones", "formant"}
                   {"op": "mix", "inputs": [{"url","volume"}], "semitones", "tempo"}
                   -> MP3 processado com ffmpeg + rubberband
+
+Erros: {"error": "<mensagem>", "retryable": bool, "reason": "..."}.
+  - 422 = definitivo (vídeo privado, removido, longo demais...): não adianta repetir.
+  - 503 = temporário (o YouTube limitou o servidor, pediu verificação de robô, rede...):
+          o worker repete mais tarde, de preferência em outra instância (outro IP).
 """
 
 import base64
@@ -18,6 +23,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -28,6 +34,15 @@ PORT = int(os.environ.get("PORT", "8080"))
 INTERNAL_TOKEN = os.environ.get("INTERNAL_TOKEN", "")
 MAX_DURATION = int(os.environ.get("MAX_DURATION_SEC", str(20 * 60)))
 MAX_PLAYLIST = int(os.environ.get("MAX_PLAYLIST_ITEMS", "200"))
+# O YouTube limita rajadas de downloads por IP ("This video is not available" / "content isn't
+# available, try again later"). Cada instância baixa no máximo MAX_PARALLEL_DOWNLOADS por vez e
+# espera DOWNLOAD_GAP_SEC entre o início de um download e o próximo.
+MAX_PARALLEL_DOWNLOADS = max(1, int(os.environ.get("MAX_PARALLEL_DOWNLOADS", "1")))
+DOWNLOAD_GAP_SEC = float(os.environ.get("DOWNLOAD_GAP_SEC", "4"))
+# Clientes do YouTube tentados em sequência quando o anterior falha de forma temporária.
+# "default" = escolha do yt-dlp; "mweb" funciona bem com PO Token (provedor bgutil).
+CLIENT_FALLBACKS = [c.strip() for c in os.environ.get("YTDLP_CLIENT_FALLBACKS", "default;mweb").split(";") if c.strip()]
+POT_PROVIDER_URL = os.environ.get("POT_PROVIDER_URL", "http://127.0.0.1:4416").strip()
 ALLOWED_HOSTS = {
     "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be",
 }
@@ -58,20 +73,35 @@ def cookie_file():
         return _cookie_file
 
 
-def base_opts():
+def base_opts(client="default", with_cookies=False):
+    """Opções comuns do yt-dlp.
+
+    Cookies só entram quando pedidos (depois de uma verificação de robô): com cookies o yt-dlp
+    deixa de usar clientes que não aceitam login, o que quebraria downloads que funcionam sem eles.
+    """
     opts = {
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
         "socket_timeout": 30,
         "retries": 3,
+        "fragment_retries": 3,
         "extractor_retries": 2,
+        # pequenas pausas entre as requisições de extração (como o preset "-t sleep")
+        "sleep_interval_requests": 0.75,
         "cachedir": "/tmp/yt-dlp-cache",
     }
+    extractor_args = {}
+    if client and client != "default":
+        extractor_args["youtube"] = {"player_client": [client]}
+    if POT_PROVIDER_URL:
+        extractor_args["youtubepot-bgutilhttp"] = {"base_url": [POT_PROVIDER_URL]}
+    if extractor_args:
+        opts["extractor_args"] = extractor_args
     proxy = os.environ.get("YTDLP_PROXY", "").strip()
     if proxy:
         opts["proxy"] = proxy
-    cf = cookie_file()
+    cf = cookie_file() if with_cookies else None
     if cf:
         opts["cookiefile"] = cf
     return opts
@@ -127,41 +157,112 @@ def validate_url(url):
 
 
 class ApiError(Exception):
-    def __init__(self, status, message, detail=""):
+    def __init__(self, status, message, detail="", reason="", retryable=None):
         super().__init__(message)
         self.status = status
         self.message = message
         self.detail = detail
+        self.reason = reason
+        self.retryable = status >= 500 if retryable is None else retryable
 
 
-def friendly(err):
+# Erros definitivos: repetir não muda nada.
+_PERMANENT = (
+    ("private video", "private", "Este vídeo ou playlist é privado."),
+    ("is private", "private", "Este vídeo ou playlist é privado."),
+    ("has been removed", "removed", "Este vídeo foi removido do YouTube."),
+    ("account associated with this video has been terminated", "removed", "Este vídeo foi removido do YouTube."),
+    ("copyright", "removed", "Este vídeo foi bloqueado por direitos autorais."),
+    ("members-only", "members", "Este vídeo é exclusivo para membros do canal."),
+    ("join this channel", "members", "Este vídeo é exclusivo para membros do canal."),
+    ("confirm your age", "age", "Conteúdo com restrição de idade não pode ser importado."),
+    ("age-restricted", "age", "Conteúdo com restrição de idade não pode ser importado."),
+    ("inappropriate for some users", "age", "Conteúdo com restrição de idade não pode ser importado."),
+    ("not available in your country", "geo", "Este vídeo não está disponível na região do servidor."),
+    ("blocked it in your country", "geo", "Este vídeo não está disponível na região do servidor."),
+    ("premieres in", "live", "Este vídeo ainda não foi lançado."),
+    ("this live event", "live", "Transmissões ao vivo não podem ser importadas."),
+    ("is live", "live", "Transmissões ao vivo não podem ser importadas."),
+    ("unsupported url", "invalid", "Cole um link válido do YouTube ou YouTube Music."),
+    ("incomplete youtube id", "invalid", "Link incompleto. Copie o link inteiro do vídeo."),
+    ("http error 404", "not_found", "Link não encontrado. Confira se a playlist ou o vídeo é público e se o link está completo."),
+    ("does not exist", "not_found", "Link não encontrado. Confira se a playlist ou o vídeo é público e se o link está completo."),
+)
+
+# Erros temporários: o YouTube limitou o IP, pediu verificação ou a rede falhou.
+_TRANSIENT = (
+    ("sign in to confirm", "bot"),
+    ("not a bot", "bot"),
+    ("content isn't available", "rate_limited"),
+    ("content is not available", "rate_limited"),
+    ("this video is not available", "rate_limited"),
+    ("video unavailable", "rate_limited"),
+    ("try again later", "rate_limited"),
+    ("http error 429", "rate_limited"),
+    ("too many requests", "rate_limited"),
+    ("http error 403", "forbidden"),
+    ("requested format is not available", "formats"),
+    ("only images are available", "formats"),
+    ("timed out", "network"),
+    ("timeout", "network"),
+    ("connection", "network"),
+    ("temporary failure", "network"),
+    ("name resolution", "network"),
+    ("ssl", "network"),
+    ("http error 5", "network"),
+    ("unable to download", "network"),
+)
+
+TRANSIENT_MESSAGE = {
+    "bot": "O YouTube pediu uma verificação ao servidor. Vamos tentar de novo sozinhos em alguns minutos.",
+    "rate_limited": "O YouTube limitou os downloads do servidor por um momento. Vamos tentar de novo sozinhos.",
+    "forbidden": "O YouTube recusou o download agora. Vamos tentar de novo sozinhos.",
+    "formats": "O YouTube não liberou o áudio agora. Vamos tentar de novo sozinhos.",
+    "network": "Falha de rede ao falar com o YouTube. Vamos tentar de novo sozinhos.",
+}
+
+
+def classify(err):
+    """Transforma um erro do yt-dlp em ApiError (422 definitivo / 503 temporário)."""
     msg = str(err)
     print(f"[ytdl] yt-dlp: {msg[:500]}", flush=True)
     low = msg.lower()
-    if "sign in to confirm" in low or "not a bot" in low:
-        return "O YouTube bloqueou o servidor temporariamente. Configure cookies/proxy no serviço ou tente mais tarde."
-    if "private" in low:
-        return "Este vídeo ou playlist é privado."
-    if "unavailable" in low or "removed" in low:
-        return "Este vídeo não está disponível."
-    if "http error 400" in low or "http error 404" in low or "does not exist" in low:
-        return "Link não encontrado. Confira se a playlist ou o vídeo é público e se o link está completo."
-    if "age" in low and "confirm" in low:
-        return "Conteúdo com restrição de idade não pode ser importado."
-    return "Não foi possível acessar o link do YouTube."
+    for needle, reason, text in _PERMANENT:
+        if needle in low:
+            return ApiError(422, text, msg[-400:], reason=reason, retryable=False)
+    for needle, reason in _TRANSIENT:
+        if needle in low:
+            return ApiError(503, TRANSIENT_MESSAGE[reason], msg[-400:], reason=reason, retryable=True)
+    if "unavailable" in low or "not available" in low:
+        # "indisponível" sem motivo claro: na prática quase sempre é limite de requisições
+        return ApiError(503, TRANSIENT_MESSAGE["rate_limited"], msg[-400:], reason="rate_limited", retryable=True)
+    return ApiError(503, "Não foi possível acessar o YouTube agora. Vamos tentar de novo sozinhos.", msg[-400:], reason="unknown", retryable=True)
+
+
+def friendly(err):
+    return classify(err).message
 
 
 def resolve(url):
     url = validate_url(url)
     if not url:
         raise ApiError(400, "Cole um link válido do YouTube ou YouTube Music.")
-    opts = base_opts()
-    opts.update({"extract_flat": "in_playlist", "skip_download": True, "playlistend": MAX_PLAYLIST})
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-    except yt_dlp.utils.DownloadError as e:
-        raise ApiError(422, friendly(e))
+    info = None
+    last = None
+    for attempt in range(2):
+        opts = base_opts(with_cookies=attempt > 0 and last is not None and last.reason == "bot")
+        opts.update({"extract_flat": "in_playlist", "skip_download": True, "playlistend": MAX_PLAYLIST})
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            break
+        except yt_dlp.utils.DownloadError as e:
+            last = classify(e)
+            if not last.retryable or attempt == 1:
+                if last.retryable:
+                    last.message = "O YouTube está limitando o servidor agora. Tente de novo em alguns minutos."
+                raise last
+            time.sleep(2.5)
     if not info:
         raise ApiError(422, "Nada encontrado neste link.")
     if info.get("_type") == "playlist" or info.get("entries") is not None:
@@ -181,32 +282,86 @@ def resolve(url):
     return {"kind": "video", "id": e["id"], "title": e["title"], "author": e["artist"], "entries": [e]}
 
 
-def download(video_id):
-    if not VIDEO_ID_RE.match(video_id or ""):
-        raise ApiError(400, "ID de vídeo inválido.")
-    tmp = tempfile.mkdtemp(prefix="dl-")
-    opts = base_opts()
+_dl_sem = threading.BoundedSemaphore(MAX_PARALLEL_DOWNLOADS)
+_dl_gap_lock = threading.Lock()
+_dl_last_start = 0.0
+_dl_waiting = 0
+
+
+def _wait_turn():
+    """Espaça o início dos downloads desta instância (evita rajadas que o YouTube bloqueia)."""
+    global _dl_last_start
+    with _dl_gap_lock:
+        wait = _dl_last_start + DOWNLOAD_GAP_SEC - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _dl_last_start = time.monotonic()
+
+
+def _download_once(video_id, tmp, client, with_cookies):
+    opts = base_opts(client=client, with_cookies=with_cookies)
     opts.update({
         "format": "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best",
         "outtmpl": os.path.join(tmp, "audio.%(ext)s"),
         "noplaylist": True,
-        "match_filter": yt_dlp.utils.match_filter_func(f"duration <= {MAX_DURATION}"),
+        "match_filter": yt_dlp.utils.match_filter_func(f"duration <= {MAX_DURATION} & !is_live"),
     })
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+
+
+def download(video_id):
+    if not VIDEO_ID_RE.match(video_id or ""):
+        raise ApiError(400, "ID de vídeo inválido.", retryable=False)
+    global _dl_waiting
+    with _dl_gap_lock:
+        _dl_waiting += 1
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
-    except yt_dlp.utils.DownloadError as e:
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise ApiError(422, friendly(e))
-    files = [f for f in os.listdir(tmp) if f.startswith("audio.")]
-    if not info or not files:
-        shutil.rmtree(tmp, ignore_errors=True)
-        if info and (info.get("duration") or 0) > MAX_DURATION:
-            raise ApiError(422, f"Música muito longa (máximo {MAX_DURATION // 60} minutos).")
-        raise ApiError(422, "Não foi possível baixar o áudio.")
-    path = os.path.join(tmp, files[0])
-    ext = files[0].rsplit(".", 1)[-1].lower()
-    return tmp, path, ext, entry_json(info)
+        with _dl_sem:
+            _wait_turn()
+            return _download_with_fallbacks(video_id)
+    finally:
+        with _dl_gap_lock:
+            _dl_waiting -= 1
+
+
+def _download_with_fallbacks(video_id):
+    """Tenta os clientes de CLIENT_FALLBACKS; depois de uma verificação de robô, usa cookies (se houver)."""
+    plan = [(c, False) for c in CLIENT_FALLBACKS] or [("default", False)]
+    last = None
+    i = 0
+    while i < len(plan):
+        client, with_cookies = plan[i]
+        i += 1
+        tmp = tempfile.mkdtemp(prefix="dl-")
+        try:
+            info = _download_once(video_id, tmp, client, with_cookies)
+        except yt_dlp.utils.DownloadError as e:
+            shutil.rmtree(tmp, ignore_errors=True)
+            last = classify(e)
+            print(f"[ytdl] {video_id} cliente={client} cookies={with_cookies}: {last.reason}", flush=True)
+            if not last.retryable:
+                raise last
+            if last.reason == "bot" and cookie_file() and not any(c for _, c in plan):
+                plan.append(("default", True))
+            if i < len(plan):
+                time.sleep(2.0)
+            continue
+        files = [f for f in os.listdir(tmp) if f.startswith("audio.")]
+        if not info or not files:
+            shutil.rmtree(tmp, ignore_errors=True)
+            if info and (info.get("duration") or 0) > MAX_DURATION:
+                raise ApiError(422, f"Música muito longa (máximo {MAX_DURATION // 60} minutos).", reason="too_long", retryable=False)
+            if info and info.get("is_live"):
+                raise ApiError(422, "Transmissões ao vivo não podem ser importadas.", reason="live", retryable=False)
+            raise ApiError(503, "O YouTube não entregou o áudio. Vamos tentar de novo sozinhos.", reason="empty", retryable=True)
+        path = os.path.join(tmp, files[0])
+        if os.path.getsize(path) < 16 * 1024:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise ApiError(503, "O áudio baixado veio incompleto. Vamos tentar de novo sozinhos.", reason="empty", retryable=True)
+        ext = files[0].rsplit(".", 1)[-1].lower()
+        return tmp, path, ext, entry_json(info)
+    raise last or ApiError(503, "Não foi possível baixar o áudio agora.", reason="unknown", retryable=True)
 
 
 # ---------- processamento de áudio (ffmpeg + rubberband) ----------
@@ -371,7 +526,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if urlparse(self.path).path == "/health":
-            return self._json(200, {"ok": True, "yt_dlp": yt_dlp.version.__version__})
+            return self._json(200, {
+                "ok": True,
+                "yt_dlp": yt_dlp.version.__version__,
+                "downloads_waiting": _dl_waiting,
+                "pot_provider": pot_provider_ok(),
+            })
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
@@ -410,12 +570,42 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(404, {"error": "not found"})
         except ApiError as e:
-            self._json(e.status, {"error": e.message, "detail": getattr(e, "detail", "")})
+            self._json(e.status, {"error": e.message, "detail": e.detail, "reason": e.reason, "retryable": e.retryable})
         except Exception as e:  # noqa: BLE001
             print(f"[ytdl] erro inesperado: {e!r}", flush=True)
-            self._json(500, {"error": "Erro interno no serviço do YouTube."})
+            self._json(500, {"error": "Erro interno no serviço do YouTube.", "retryable": True, "reason": "internal"})
+
+
+# ---------- provedor de PO Token (bgutil) ----------
+
+_pot_proc = None
+
+
+def start_pot_provider():
+    """Sobe o servidor bgutil (PO Token) se ele estiver instalado na imagem (POT_PROVIDER_CMD)."""
+    global _pot_proc
+    cmd = os.environ.get("POT_PROVIDER_CMD", "").strip()
+    if not cmd or not POT_PROVIDER_URL:
+        return
+    try:
+        _pot_proc = subprocess.Popen(cmd, shell=True, cwd=os.environ.get("POT_PROVIDER_CWD") or None,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f"[ytdl] provedor de PO Token iniciado (pid {_pot_proc.pid})", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[ytdl] provedor de PO Token indisponível: {e!r}", flush=True)
+
+
+def pot_provider_ok():
+    if not POT_PROVIDER_URL:
+        return False
+    try:
+        with urllib.request.urlopen(POT_PROVIDER_URL.rstrip("/") + "/ping", timeout=2) as r:
+            return r.status == 200
+    except Exception:
+        return False
 
 
 if __name__ == "__main__":
+    start_pot_provider()
     print(f"[ytdl] ouvindo na porta {PORT} (yt-dlp {yt_dlp.version.__version__})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

@@ -8,6 +8,7 @@ import { api, type Song } from '@/lib/api';
 import { isDesktopShell, isHovered, SIDEBAR_WIDTH } from '@/lib/platform';
 import { useSession } from '@/lib/session';
 
+import { DragRegion } from './DragRegion';
 import { Artwork } from './SongCard';
 import type { IconName } from './ui';
 
@@ -32,7 +33,9 @@ export function Sidebar() {
   return (
     <View style={[styles.sidebar, isDesktopShell ? styles.vibrant : styles.solid]}>
       {/* espaço dos botões da janela do macOS (área de arrastar) */}
-      <View style={styles.titlebar} />
+      <View style={styles.titlebar}>
+        <DragRegion />
+      </View>
       <View style={{ gap: 2, paddingHorizontal: S.sm }}>
         {NAV.map((n) => (
           <Item key={n.href} label={n.label} icon={n.icon} active={path === n.href} onPress={() => router.navigate(n.href)} />

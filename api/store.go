@@ -39,6 +39,10 @@ type Song struct {
 	DurationSec  int64
 	CreatedAt    int64
 	UpdatedAt    int64
+	// Detail explica a etapa atual (fila, nova tentativa...). Vazio quando não há o que dizer.
+	Detail string
+	// Restarts conta quantas vezes o cron reiniciou a separação por falta de notícias.
+	Restarts int64
 }
 
 const (
@@ -141,7 +145,7 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 
 const songCols = `id, user_id, title, artist, status, progress, error, original_key, original_name,
 	content_type, size_bytes, prediction_id, stems, bpm, musical_key, source, source_id, thumbnail,
-	duration_sec, created_at, updated_at`
+	duration_sec, created_at, updated_at, detail, restarts`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -150,7 +154,7 @@ func scanSong(sc scanner) (*Song, error) {
 	var stems string
 	if err := sc.Scan(&s.ID, &s.UserID, &s.Title, &s.Artist, &s.Status, &s.Progress, &s.Error,
 		&s.OriginalKey, &s.OriginalName, &s.ContentType, &s.SizeBytes, &s.PredictionID, &stems,
-		&s.BPM, &s.MusicalKey, &s.Source, &s.SourceID, &s.Thumbnail, &s.DurationSec, &s.CreatedAt, &s.UpdatedAt); err != nil {
+		&s.BPM, &s.MusicalKey, &s.Source, &s.SourceID, &s.Thumbnail, &s.DurationSec, &s.CreatedAt, &s.UpdatedAt, &s.Detail, &s.Restarts); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(stems), &s.Stems)
@@ -162,10 +166,10 @@ func scanSong(sc scanner) (*Song, error) {
 
 func (s *Store) CreateSong(ctx context.Context, so *Song) error {
 	stems, _ := json.Marshal(so.Stems)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO songs (`+songCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO songs (`+songCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		so.ID, so.UserID, so.Title, so.Artist, so.Status, so.Progress, so.Error, so.OriginalKey, so.OriginalName,
 		so.ContentType, so.SizeBytes, so.PredictionID, string(stems), so.BPM, so.MusicalKey, so.Source, so.SourceID,
-		so.Thumbnail, so.DurationSec, so.CreatedAt, so.UpdatedAt)
+		so.Thumbnail, so.DurationSec, so.CreatedAt, so.UpdatedAt, so.Detail, so.Restarts)
 	return err
 }
 
@@ -199,9 +203,10 @@ func (s *Store) SaveSong(ctx context.Context, so *Song) error {
 	so.UpdatedAt = nowMs()
 	_, err := s.db.ExecContext(ctx, `UPDATE songs SET title = ?, artist = ?, status = ?, progress = ?, error = ?,
 		prediction_id = ?, stems = ?, bpm = ?, musical_key = ?, original_key = ?, original_name = ?, content_type = ?,
-		size_bytes = ?, updated_at = ? WHERE id = ?`,
+		size_bytes = ?, updated_at = ?, detail = ?, restarts = ? WHERE id = ?`,
 		so.Title, so.Artist, so.Status, so.Progress, so.Error, so.PredictionID, string(stems),
-		so.BPM, so.MusicalKey, so.OriginalKey, so.OriginalName, so.ContentType, so.SizeBytes, so.UpdatedAt, so.ID)
+		so.BPM, so.MusicalKey, so.OriginalKey, so.OriginalName, so.ContentType, so.SizeBytes, so.UpdatedAt,
+		so.Detail, so.Restarts, so.ID)
 	return err
 }
 

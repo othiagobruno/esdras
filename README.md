@@ -15,7 +15,7 @@ Separe **voz, violão/guitarra, bateria, baixo, teclado** (e "outros") de qualqu
 
 - API: `https://esdras-api.inside-tech.workers.dev` (o `esdras-ytdl` não tem URL pública; só a API o acessa)
 - App (Expo Go): projeto `@othiagobruno/esdras-app`, branch `production` no EAS Update
-- Mac: `desktop/dist/Esdras-1.1.0-arm64.dmg` (Apple Silicon) e `Esdras-1.1.0.dmg` (Intel). Não é assinado: na primeira vez, clique com o botão direito no app → Abrir.
+- Mac: página de download em `https://othiagobruno.github.io/esdras/` (pasta [`site/`](site)); instaladores na [última release](https://github.com/othiagobruno/esdras/releases/latest) — veja [Releases do Mac](#releases-do-mac).
 
 ## Como funciona
 
@@ -104,6 +104,26 @@ O script cria R2/D1/Queue, aplica as migrações, gera os segredos (`JWT_SECRET`
 2. Configure `EXPO_PUBLIC_API_URL` no app (`app/.env`) e no build do Mac.
 
 Se o YouTube bloquear o IP do Container ("Sign in to confirm you're not a bot"), configure `YTDLP_COOKIES` (arquivo de cookies no formato Netscape, em texto ou base64) e/ou `YTDLP_PROXY` no `esdras-ytdl`.
+
+## Releases do Mac
+
+Todo push na `main` roda [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml):
+compila o app para Apple Silicon e Intel, assina, gera `SHA256SUMS.txt` e um atestado de origem (Sigstore),
+publica a release `v1.1.<build>` e atualiza a página do GitHub Pages. Os arquivos têm nomes fixos
+(`Esdras-arm64.dmg`, `Esdras-x64.dmg`), então `…/releases/latest/download/Esdras-arm64.dmg` é sempre a versão mais nova.
+
+Assinatura (segredos em *Settings → Secrets and variables → Actions*):
+
+| Segredo | O que é |
+|---|---|
+| `CSC_LINK` | certificado **Developer ID Application** exportado como `.p12`, em base64 |
+| `CSC_KEY_PASSWORD` | senha do `.p12` |
+| `APPLE_API_KEY` | chave da App Store Connect (`.p8`) em base64 — para notarizar |
+| `APPLE_API_KEY_ID` / `APPLE_API_ISSUER` | ID da chave e Issuer ID |
+
+Sem `CSC_LINK` a release sai com assinatura ad-hoc (na primeira vez: botão direito → Abrir). Com `CSC_LINK` e as
+três chaves da Apple, sai assinada e notarizada, e o Mac abre direto. Para mudar a versão base, edite `version` em
+`desktop/package.json` (o último número é o número do build).
 
 ## Publicar o app (EAS)
 

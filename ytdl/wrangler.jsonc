@@ -34,15 +34,24 @@
   ],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "esdras-audio" }],
   "queues": {
-    "producers": [{ "binding": "IMPORT_QUEUE", "queue": "esdras-imports" }],
+    "producers": [
+      { "binding": "IMPORT_QUEUE", "queue": "esdras-imports" },
+      { "binding": "DOWNLOAD_QUEUE", "queue": "esdras-downloads" }
+    ],
     "consumers": [
-      { "queue": "esdras-imports", "max_batch_size": 1, "max_concurrency": 5, "max_retries": 3 }
+      // separação e renderizações: cada mensagem de separação acompanha ~40 s e se re-agenda,
+      // então muitas músicas podem esperar ao mesmo tempo sem segurar o consumidor
+      { "queue": "esdras-imports", "max_batch_size": 1, "max_concurrency": 20, "max_retries": 5 },
+      // downloads do YouTube: poucos por vez para não cair no limite do YouTube;
+      // erros temporários voltam para a fila com espera crescente (até DOWNLOAD_MAX_ATTEMPTS)
+      { "queue": "esdras-downloads", "max_batch_size": 1, "max_concurrency": 3, "max_retries": 10 }
     ]
   },
   "services": [{ "binding": "API", "service": "esdras-api" }],
   "vars": {
     "MAX_DURATION_SEC": "1200",
     "CONTAINER_INSTANCES": "4",
-    "SEPARATOR_INSTANCES": "3"
+    "SEPARATOR_INSTANCES": "3",
+    "DOWNLOAD_MAX_ATTEMPTS": "7"
   }
 }

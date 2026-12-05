@@ -13,7 +13,7 @@ import { api, errorMessage, type YouTubeEntry } from '@/lib/api';
 import { notify } from '@/lib/dialog';
 import { formatTime } from '@/lib/music';
 
-const MAX_IMPORT = 50;
+const MAX_IMPORT = 100;
 const MAX_DURATION = 20 * 60;
 
 export default function YouTubeScreen() {

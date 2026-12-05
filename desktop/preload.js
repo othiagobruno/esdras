@@ -6,15 +6,15 @@ contextBridge.exposeInMainWorld('esdrasDesktop', {
   isDesktop: true,
 });
 
-// A barra de título fica oculta (titleBarStyle: hiddenInset): cria uma faixa no topo
-// para arrastar a janela, sem cobrir os botões do app.
+// A barra de título fica oculta (titleBarStyle: hiddenInset). O app marca as áreas de
+// arrastar com [data-drag] (ver app/src/components/DragRegion.tsx), sempre ANTES dos botões
+// na ordem do documento: o Chromium dá prioridade à última área declarada, então os botões
+// (no-drag) continuam clicáveis. Não use uma faixa sobreposta no fim do <body>: ela vence
+// o no-drag dos botões do cabeçalho e eles param de responder ao clique.
 window.addEventListener('DOMContentLoaded', () => {
-  const bar = document.createElement('div');
-  bar.setAttribute('aria-hidden', 'true');
-  bar.style.cssText =
-    'position:fixed;top:0;left:0;right:0;height:52px;-webkit-app-region:drag;z-index:2147483647;pointer-events:none;';
-  document.body.appendChild(bar);
   const style = document.createElement('style');
-  style.textContent = 'button,a,input,textarea,[role=button],[role=link],[role=tab],[role=slider],[role=switch]{-webkit-app-region:no-drag;}';
+  style.textContent =
+    '[data-drag]{-webkit-app-region:drag;}' +
+    'button,a,input,textarea,select,[role=button],[role=link],[role=tab],[role=slider],[role=switch],[role=checkbox]{-webkit-app-region:no-drag;}';
   document.head.appendChild(style);
 });

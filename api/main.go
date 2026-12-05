@@ -41,6 +41,7 @@ func main() {
 	mux.HandleFunc("PATCH /v1/songs/{id}", app.wrap(app.auth(app.updateSong)))
 	mux.HandleFunc("DELETE /v1/songs/{id}", app.wrap(app.auth(app.deleteSong)))
 	mux.HandleFunc("POST /v1/songs/{id}/retry", app.wrap(app.auth(app.retrySong)))
+	mux.HandleFunc("POST /v1/songs/retry-failed", app.wrap(app.auth(app.retryFailedSongs)))
 
 	// tom e mix renderizados no servidor
 	mux.HandleFunc("POST /v1/songs/{id}/pitch", app.wrap(app.auth(app.requestPitch)))

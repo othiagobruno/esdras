@@ -22,7 +22,7 @@ import (
 
 var videoIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
-const maxImportItems = 50
+const maxImportItems = 100
 
 var errYTDLMissing = &apiError{Status: http.StatusServiceUnavailable, Code: "youtube_unavailable",
 	Message: "A importação do YouTube não está configurada no servidor."}
@@ -174,6 +174,7 @@ func (a *App) enqueueYouTube(ctx context.Context, songs []*Song) error {
 		for _, s := range songs {
 			s.Status = StatusFailed
 			s.Error = "Não foi possível iniciar o download do YouTube."
+			s.Detail = ""
 			_ = a.store.SaveSong(ctx, s)
 		}
 		var ae *apiError
@@ -184,8 +185,12 @@ func (a *App) enqueueYouTube(ctx context.Context, songs []*Song) error {
 		return &apiError{Status: http.StatusBadGateway, Code: "youtube_error", Message: "Serviço do YouTube indisponível. Tente novamente."}
 	}
 	for _, s := range songs {
+		if s.Status == StatusDownloading && s.Error == "" && s.Detail == "" {
+			continue // acabou de ser criada assim: não precisa gravar de novo
+		}
 		s.Status = StatusDownloading
 		s.Error = ""
+		s.Detail = ""
 		s.Progress = 0
 		_ = a.store.SaveSong(ctx, s)
 	}
@@ -207,6 +212,12 @@ func (a *App) importResult(w http.ResponseWriter, r *http.Request) error {
 		Ext         string `json:"ext"`
 		ContentType string `json:"contentType"`
 		SizeBytes   int64  `json:"sizeBytes"`
+		// nova tentativa agendada (erro temporário, ex.: limite do YouTube)
+		Retrying    bool   `json:"retrying"`
+		Attempt     int64  `json:"attempt"`
+		MaxAttempts int64  `json:"maxAttempts"`
+		RetryInSec  int64  `json:"retryInSec"`
+		Reason      string `json:"reason"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		return err
@@ -219,6 +230,16 @@ func (a *App) importResult(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, http.StatusOK, map[string]any{"ignored": true})
 		return nil
 	}
+	if in.Retrying {
+		// continua "baixando"; só explica a espera (e renova o updated_at para o cron não desistir)
+		s.Detail = retryDetail(in.Reason, in.Attempt, in.MaxAttempts, in.RetryInSec)
+		if err := a.store.SaveSong(r.Context(), s); err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return nil
+	}
+	s.Detail = ""
 	if !in.OK || !strings.HasPrefix(in.Key, "originals/"+s.ID+".") {
 		s.Status = StatusFailed
 		s.Error = truncate(in.Error, 300)
@@ -242,27 +263,77 @@ func (a *App) importResult(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// retryDetail monta a explicação mostrada enquanto o download espera uma nova tentativa.
+func retryDetail(reason string, attempt, max, inSec int64) string {
+	wait := "alguns segundos"
+	switch {
+	case inSec >= 90:
+		wait = fmt.Sprintf("%d min", (inSec+30)/60)
+	case inSec > 0:
+		wait = fmt.Sprintf("%d s", inSec)
+	}
+	cause := "O download falhou por um instante."
+	switch reason {
+	case "rate_limited", "bot", "forbidden", "formats":
+		cause = "O YouTube pediu uma pausa."
+	}
+	if attempt > 0 && max > 0 {
+		return fmt.Sprintf("%s Nova tentativa (%d de %d) em %s.", cause, attempt, max, wait)
+	}
+	return cause + " Nova tentativa em " + wait + "."
+}
+
+// Limites do vigia (cron). Downloads e separações mandam notícias com frequência
+// (novas tentativas, posição na fila, progresso); o vigia só age quando elas param.
+const (
+	downloadStale   = 2 * time.Hour    // nenhuma notícia do download
+	separationStale = 25 * time.Minute // nenhuma notícia da separação no Container
+	maxRestarts     = 2                // reinícios automáticos da separação
+)
+
 // cronTask advances pending songs even if nobody is polling, and expires stuck jobs.
 func (a *App) cronTask(ctx context.Context) error {
 	if _, err := cron.NewEvent(ctx); err != nil {
 		return err
 	}
-	songs, err := a.store.PendingSongs(ctx, 25)
+	cfg := loadConfig()
+	songs, err := a.store.PendingSongs(ctx, 40)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UnixMilli()
+	ms := func(d time.Duration) int64 { return int64(d / time.Millisecond) }
 	for _, s := range songs {
 		age := now - s.UpdatedAt
 		switch s.Status {
 		case StatusDownloading:
-			if age > int64(45*time.Minute/time.Millisecond) {
+			if age > ms(downloadStale) {
 				s.Status = StatusFailed
-				s.Error = "O download do YouTube demorou demais. Tente novamente."
+				s.Detail = ""
+				s.Error = "O download do YouTube não andou. Toque em tentar de novo."
 				_ = a.store.SaveSong(ctx, s)
 			}
 		case StatusProcessing, StatusFinalizing:
-			if age > int64(3*time.Hour/time.Millisecond) {
+			if s.PredictionID == "container" {
+				if age <= ms(separationStale) {
+					continue
+				}
+				if s.Restarts < maxRestarts && cfg.PublicBaseURL != "" {
+					// a fila perdeu a música (ou o separador sumiu): manda de novo
+					s.Restarts++
+					log.Printf("cron: separação de %s sem notícias há %d min, reiniciando (%d)", s.ID, age/60000, s.Restarts)
+					if err := a.enqueueSeparations(ctx, []*Song{s}, cfg.PublicBaseURL); err != nil {
+						log.Printf("cron restart %s: %v", s.ID, err)
+					}
+					continue
+				}
+				s.Status = StatusFailed
+				s.Detail = ""
+				s.Error = "A separação parou de responder. Toque em tentar de novo."
+				_ = a.store.SaveSong(ctx, s)
+				continue
+			}
+			if age > ms(3*time.Hour) {
 				s.Status = StatusFailed
 				s.Error = "A separação demorou demais. Tente novamente."
 				_ = a.store.SaveSong(ctx, s)
@@ -288,6 +359,8 @@ func (a *App) separationResult(w http.ResponseWriter, r *http.Request) error {
 		OK       bool   `json:"ok"`
 		Done     bool   `json:"done"`
 		Progress int64  `json:"progress"`
+		State    string `json:"state"`    // queued | running (enquanto não termina)
+		Position int64  `json:"position"` // músicas na frente na fila do separador
 		Error    string `json:"error"`
 		Outputs  []struct {
 			Name string `json:"name"`
@@ -308,13 +381,25 @@ func (a *App) separationResult(w http.ResponseWriter, r *http.Request) error {
 	switch {
 	case !in.OK:
 		s.Status = StatusFailed
+		s.Detail = ""
 		s.Error = truncate(in.Error, 300)
 		if s.Error == "" {
 			s.Error = "A separação falhou."
 		}
 	case !in.Done:
+		// também serve de "sinal de vida" para o vigia do cron (SaveSong renova o updated_at)
 		if in.Progress > s.Progress && in.Progress < 100 {
 			s.Progress = in.Progress
+		}
+		switch {
+		case in.State == "queued" && in.Position == 1:
+			s.Detail = "Na fila do separador: 1 música na frente"
+		case in.State == "queued" && in.Position > 1:
+			s.Detail = fmt.Sprintf("Na fila do separador: %d músicas na frente", in.Position)
+		case in.State == "queued":
+			s.Detail = "Na fila do separador"
+		default:
+			s.Detail = ""
 		}
 	default:
 		stems := []string{}
@@ -331,6 +416,8 @@ func (a *App) separationResult(w http.ResponseWriter, r *http.Request) error {
 			s.Status = StatusSucceeded
 			s.Progress = 100
 			s.Error = ""
+			s.Detail = ""
+			s.Restarts = 0
 		}
 	}
 	if err := a.store.SaveSong(r.Context(), s); err != nil {

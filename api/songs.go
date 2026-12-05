@@ -25,6 +25,9 @@ var stemOrder = []string{"vocals", "guitar", "drums", "bass", "piano", "other"}
 
 const fileURLTTL = 12 * time.Hour
 
+// maxRetryBatch limita quantas músicas com falha voltam para a fila num só pedido.
+const maxRetryBatch = 150
+
 func bucket() (*r2.Bucket, error) { return r2.NewBucket("BUCKET") }
 
 func stemKey(songID, stem string) string { return "stems/" + songID + "/" + stem + ".mp3" }
@@ -43,6 +46,7 @@ type songJSON struct {
 	Status       string     `json:"status"`
 	Progress     int64      `json:"progress"`
 	Error        string     `json:"error"`
+	Detail       string     `json:"detail"`
 	OriginalName string     `json:"originalName"`
 	SizeBytes    int64      `json:"sizeBytes"`
 	BPM          float64    `json:"bpm"`
@@ -63,7 +67,7 @@ func toSongJSON(s *Song, base string, cfg Config) songJSON {
 		status = StatusProcessing
 	}
 	out := songJSON{
-		ID: s.ID, Title: s.Title, Artist: s.Artist, Status: status, Progress: s.Progress, Error: s.Error,
+		ID: s.ID, Title: s.Title, Artist: s.Artist, Status: status, Progress: s.Progress, Error: s.Error, Detail: s.Detail,
 		OriginalName: s.OriginalName, SizeBytes: s.SizeBytes, BPM: s.BPM, Key: s.MusicalKey,
 		Source: s.Source, SourceID: s.SourceID, Thumbnail: s.Thumbnail, DurationSec: s.DurationSec,
 		Stems: []stemJSON{}, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
@@ -264,6 +268,7 @@ func (a *App) retrySong(w http.ResponseWriter, r *http.Request) error {
 		return errConflict("esta música não está com falha")
 	}
 	base := cfg.baseURL(requestScheme(r), r.Host)
+	s.Restarts = 0
 	if s.OriginalKey == "" && s.Source == "youtube" {
 		// o download nunca terminou: coloca na fila de novo
 		if err := a.enqueueYouTube(r.Context(), []*Song{s}); err != nil {
@@ -273,6 +278,50 @@ func (a *App) retrySong(w http.ResponseWriter, r *http.Request) error {
 		log.Printf("retry %s: %v", s.ID, err)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"song": toSongJSON(s, base, cfg)})
+	return nil
+}
+
+// POST /v1/songs/retry-failed — tenta de novo todas as músicas com falha do usuário.
+// Downloads vão juntos para a fila do YouTube; as já baixadas voltam para a fila do separador.
+func (a *App) retryFailedSongs(w http.ResponseWriter, r *http.Request) error {
+	cfg := loadConfig()
+	u := currentUser(r)
+	songs, err := a.store.SongsByUser(r.Context(), u.ID)
+	if err != nil {
+		return err
+	}
+	base := cfg.baseURL(requestScheme(r), r.Host)
+	downloads, separations := []*Song{}, []*Song{}
+	for _, s := range songs {
+		if s.Status != StatusFailed || len(downloads)+len(separations) >= maxRetryBatch {
+			continue
+		}
+		s.Restarts = 0
+		if s.OriginalKey == "" && s.Source == "youtube" {
+			downloads = append(downloads, s)
+		} else if s.OriginalKey != "" {
+			separations = append(separations, s)
+		}
+	}
+	if len(downloads) > 0 {
+		if err := a.enqueueYouTube(r.Context(), downloads); err != nil {
+			return err
+		}
+	}
+	if len(separations) > 0 {
+		if cfg.Separator == "container" {
+			if err := a.enqueueSeparations(r.Context(), separations, base); err != nil {
+				log.Printf("retry-failed: %v", err)
+			}
+		} else {
+			for _, s := range separations {
+				if err := a.startSeparation(r.Context(), s, base); err != nil {
+					log.Printf("retry-failed %s: %v", s.ID, err)
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"retried": len(downloads) + len(separations)})
 	return nil
 }
 
@@ -305,36 +354,13 @@ func isPublicBase(base string) bool {
 func (a *App) startSeparation(ctx context.Context, s *Song, base string) error {
 	cfg := loadConfig()
 	s.Error = ""
+	s.Detail = ""
 	s.Progress = 0
 	s.Stems = []string{}
 	switch cfg.Separator {
 	case "container":
 		// Demucs no Cloudflare Container (via esdras-ytdl); o resultado chega em /v1/internal/separation-result.
-		s.PredictionID = "container"
-		s.Status = StatusProcessing
-		if err := a.store.SaveSong(ctx, s); err != nil {
-			return err
-		}
-		job := map[string]any{
-			"type":   "separate",
-			"songId": s.ID,
-			"url":    core.SignedFileURL(base, cfg.SigningSecret, s.OriginalKey, 6*time.Hour),
-		}
-		res, err := ytdlCall(ctx, "/enqueue", map[string]any{"jobs": []any{job}})
-		if err == nil {
-			defer res.Body.Close()
-			if res.StatusCode >= 300 {
-				b, _ := io.ReadAll(res.Body)
-				err = fmt.Errorf("enqueue separate: %d %s", res.StatusCode, b)
-			}
-		}
-		if err != nil {
-			s.Status = StatusFailed
-			s.Error = "Não foi possível iniciar a separação. Tente novamente."
-			_ = a.store.SaveSong(ctx, s)
-			return err
-		}
-		return nil
+		return a.enqueueSeparations(ctx, []*Song{s}, base)
 	case "mock":
 		// Somente para desenvolvimento local: não separa de verdade, copia o original para cada faixa.
 		s.PredictionID = "mock"
@@ -362,6 +388,47 @@ func (a *App) startSeparation(ctx context.Context, s *Song, base string) error {
 		s.Status = StatusProcessing
 	}
 	return a.store.SaveSong(ctx, s)
+}
+
+// enqueueSeparations põe várias músicas na fila do separador (Container) de uma vez só.
+func (a *App) enqueueSeparations(ctx context.Context, songs []*Song, base string) error {
+	cfg := loadConfig()
+	jobs := make([]any, 0, len(songs))
+	for _, s := range songs {
+		s.PredictionID = "container"
+		s.Status = StatusProcessing
+		s.Error = ""
+		s.Detail = "Na fila para separar"
+		s.Progress = 0
+		s.Stems = []string{}
+		if err := a.store.SaveSong(ctx, s); err != nil {
+			return err
+		}
+		jobs = append(jobs, map[string]any{
+			"type":   "separate",
+			"songId": s.ID,
+			// o separador pode esperar horas na fila numa playlist grande: o link precisa durar
+			"url": core.SignedFileURL(base, cfg.SigningSecret, s.OriginalKey, 12*time.Hour),
+		})
+	}
+	res, err := ytdlCall(ctx, "/enqueue", map[string]any{"jobs": jobs})
+	if err == nil {
+		defer res.Body.Close()
+		if res.StatusCode >= 300 {
+			b, _ := io.ReadAll(res.Body)
+			err = fmt.Errorf("enqueue separate: %d %s", res.StatusCode, b)
+		}
+	}
+	if err != nil {
+		for _, s := range songs {
+			s.Status = StatusFailed
+			s.Error = "Não foi possível iniciar a separação. Tente novamente."
+			s.Detail = ""
+			_ = a.store.SaveSong(ctx, s)
+		}
+		return err
+	}
+	return nil
 }
 
 // syncSong updates a processing song from the separation provider.

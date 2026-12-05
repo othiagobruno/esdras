@@ -51,6 +51,13 @@ export default function LibraryScreen() {
 
   const count = songs.data?.length ?? 0;
   const processing = (songs.data ?? []).filter(isPending).length;
+  const failed = (songs.data ?? []).filter((s) => s.status === 'failed').length;
+
+  const retryFailed = useMutation({
+    mutationFn: api.retryFailed,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['songs'] }),
+    onError: (e) => notify('Não foi possível tentar de novo', errorMessage(e)),
+  });
 
   const askDelete = async (song: Song) => {
     if (await confirm('Excluir música?', `“${song.title}” e todas as faixas separadas serão apagadas.`, 'Excluir', true)) {
@@ -71,6 +78,25 @@ export default function LibraryScreen() {
       {count > 0 && (
         <View style={{ paddingHorizontal: S.lg, paddingBottom: S.sm, maxWidth: desktop ? 480 : undefined }}>
           <Field icon="search" placeholder="Buscar música ou artista" value={search} onChangeText={setSearch} returnKeyType="search" />
+        </View>
+      )}
+      {failed > 0 && (
+        <View style={[styles.banner, styles.failBanner]}>
+          <Ionicons name="alert-circle-outline" size={20} color={C.text} />
+          <View style={{ flex: 1 }}>
+            <T style={{ fontWeight: '600', fontSize: 15 }}>
+              {failed === 1 ? '1 música não foi processada' : `${failed} músicas não foram processadas`}
+            </T>
+            <T variant="small">Elas voltam para a fila e são baixadas e separadas aos poucos.</T>
+          </View>
+          <Button
+            title="Tentar de novo"
+            small
+            variant="secondary"
+            icon="refresh"
+            loading={retryFailed.isPending}
+            onPress={() => retryFailed.mutate()}
+          />
         </View>
       )}
       {count > 0 && !user?.email && (
@@ -155,5 +181,6 @@ const styles = StyleSheet.create({
     backgroundColor: C.surface2,
     maxWidth: 640,
   },
+  failBanner: { borderWidth: 1, borderColor: C.borderStrong },
   list: { flexGrow: 1, width: '100%', maxWidth: 1400, alignSelf: 'center' },
 });

@@ -165,8 +165,13 @@ function ProcessingView({ song }: { song: Song }) {
   return (
     <View style={styles.processing}>
       <View style={{ gap: S.sm }}>
-        <T style={{ fontWeight: '700', fontSize: 17 }}>{info.text}</T>
+        <T style={{ fontWeight: '700', fontSize: 17 }}>{song.status === 'downloading' ? 'Baixando do YouTube…' : info.text}</T>
         <ProgressBar value={song.status === 'processing' ? Math.max(0.04, song.progress / 100) : 0.04} color={C.text} height={4} />
+        {!!song.detail && (
+          <T variant="small" style={{ color: C.textDim }}>
+            {song.detail}
+          </T>
+        )}
       </View>
       <View style={{ gap: S.md }}>
         {steps.map((st, i) => {

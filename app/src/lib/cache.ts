@@ -2,11 +2,13 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import type { Stem } from './api';
+import { forgetMemoryStems, memoryStems } from './audio/webStems';
 
 /**
- * Cache local das faixas (só no celular). Estrutura:
+ * Cache local das faixas. No celular fica em disco:
  *   Documents/songs/<songId>/<tom>/<stem>.mp3   (tom = "p0", "p2", "m3"...)
- * Na web/Mac as faixas tocam direto das URLs do servidor (o navegador faz o cache HTTP).
+ * Na web/Mac as faixas são baixadas inteiras para a memória (blob: URLs), para o player
+ * não depender da rede no meio da música.
  */
 export const canCache = Platform.OS !== 'web';
 
@@ -38,7 +40,7 @@ export function areStemsCached(songId: string, semitones: number, stems: Stem[])
 
 /**
  * Garante que as faixas estejam disponíveis localmente e devolve stem -> uri.
- * Na web devolve as próprias URLs remotas.
+ * No celular baixa para o disco (até 3 ao mesmo tempo); na web, para a memória.
  */
 export async function ensureStems(
   songId: string,
@@ -46,34 +48,62 @@ export async function ensureStems(
   stems: Stem[],
   onProgress?: (fraction: number) => void
 ): Promise<Record<string, string>> {
+  if (!canCache) return memoryStems(`${songId}:${toneDir(semitones)}`, stems, onProgress);
+
   const out: Record<string, string> = {};
-  if (!canCache) {
-    stems.forEach((s) => (out[s.name] = s.url));
-    onProgress?.(1);
-    return out;
-  }
   const dir = new Directory(songDir(songId), toneDir(semitones));
   if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
   const total = stems.length;
-  let done = 0;
-  for (const stem of stems) {
+  const partial = new Map<string, number>(); // fração baixada de cada faixa
+  const report = () => {
+    let sum = 0;
+    partial.forEach((v) => (sum += v));
+    onProgress?.(Math.min(1, sum / total));
+  };
+
+  const downloadOne = async (stem: Stem) => {
     const target = stemFile(songId, semitones, stem.name);
     if (!(target.exists && target.size > 0)) {
       const tmp = new File(dir, `${stem.name}.part`);
-      if (tmp.exists) tmp.delete();
-      await File.downloadFileAsync(stem.url, tmp, {
-        idempotent: true,
-        onProgress: ({ bytesWritten, totalBytes }) => {
-          if (totalBytes > 0) onProgress?.((done + bytesWritten / totalBytes) / total);
-        },
-      });
+      let lastErr: unknown = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          if (tmp.exists) tmp.delete();
+          await File.downloadFileAsync(stem.url, tmp, {
+            idempotent: true,
+            onProgress: ({ bytesWritten, totalBytes }) => {
+              if (totalBytes > 0) {
+                partial.set(stem.name, Math.min(0.99, bytesWritten / totalBytes));
+                report();
+              }
+            },
+          });
+          if (!tmp.exists || tmp.size < 1024) throw new Error('arquivo vazio');
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          partial.set(stem.name, 0);
+          await new Promise((r) => setTimeout(r, 800 * attempt));
+        }
+      }
+      if (lastErr) {
+        if (tmp.exists) tmp.delete();
+        throw new Error('Não foi possível baixar as faixas. Verifique a conexão e tente de novo.');
+      }
       if (target.exists) target.delete();
       tmp.move(target);
     }
-    done += 1;
-    onProgress?.(done / total);
+    partial.set(stem.name, 1);
+    report();
     out[stem.name] = target.uri;
-  }
+  };
+
+  const queue = [...stems];
+  const worker = async () => {
+    for (let s = queue.shift(); s; s = queue.shift()) await downloadOne(s);
+  };
+  await Promise.all([worker(), worker(), worker()]);
   return out;
 }
 
@@ -89,7 +119,10 @@ export async function downloadToCache(url: string, filename: string): Promise<st
 }
 
 export function deleteSongCache(songId: string) {
-  if (!canCache) return;
+  if (!canCache) {
+    forgetMemoryStems(`${songId}:`);
+    return;
+  }
   try {
     const dir = songDir(songId);
     if (dir.exists) dir.delete();

@@ -8,6 +8,7 @@ import { useEffect } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { DragRegion } from '@/components/DragRegion';
 import { Sidebar } from '@/components/Sidebar';
 import { Button, EmptyState, Loading } from '@/components/ui';
 import { C } from '@/constants/theme';
@@ -73,7 +74,10 @@ function Gate() {
   return (
     <View style={{ flex: 1, flexDirection: 'row' }}>
       <Sidebar />
-      <View style={{ flex: 1, backgroundColor: C.bg }}>{stack}</View>
+      <View style={{ flex: 1, backgroundColor: C.bg }}>
+        <DragRegion />
+        {stack}
+      </View>
     </View>
   );
 }

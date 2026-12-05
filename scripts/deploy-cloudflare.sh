@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy completo do backend do Esdras na Cloudflare:
-#   - R2 (esdras-audio), D1 (esdras-db), Queue (esdras-imports)
+#   - R2 (esdras-audio), D1 (esdras-db), Queues (esdras-imports, esdras-downloads)
 #   - Worker esdras-api (Go/Wasm) e Worker esdras-ytdl (TypeScript + Container yt-dlp/ffmpeg)
 #
 # Pré-requisitos: wrangler logado (npx wrangler login), Docker rodando (para construir o Container),
@@ -28,6 +28,7 @@ $W r2 bucket create esdras-audio 2>/dev/null || echo "   (já existe)"
 
 echo "==> Queue"
 $W queues create esdras-imports 2>/dev/null || echo "   (já existe)"
+$W queues create esdras-downloads 2>/dev/null || echo "   (já existe)"
 
 echo "==> D1"
 DB_ID="$($W d1 list --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const db=JSON.parse(s).find(d=>d.name==="esdras-db");if(db)console.log(db.uuid)})')"

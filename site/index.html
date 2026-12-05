@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Esdras para Mac — separe as faixas de qualquer música</title>
+  <meta name="description" content="Separe voz, violão, bateria, baixo e teclado de qualquer música. Mude o tom e o andamento, faça loops e toque junto. Baixe grátis para Mac." />
+  <meta name="theme-color" content="#060609" />
+  <meta property="og:title" content="Esdras para Mac" />
+  <meta property="og:description" content="Separe voz, violão, bateria, baixo e teclado de qualquer música e toque junto." />
+  <meta property="og:image" content="icon.png" />
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="apple-touch-icon" href="icon.png" />
+  <style>
+    :root {
+      --bg: #060609;
+      --elev: #101016;
+      --surface: rgba(255, 255, 255, 0.055);
+      --surface2: rgba(255, 255, 255, 0.1);
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f5f5f7;
+      --dim: rgba(235, 235, 245, 0.62);
+      --mute: rgba(235, 235, 245, 0.34);
+      --accent: #7c5cff;
+      --r-lg: 20px;
+      --r-xl: 28px;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+    a { color: inherit; }
+    .wrap { width: min(1120px, 100% - 40px); margin: 0 auto; }
+
+    /* brilho suave atrás do herói */
+    .glow {
+      position: absolute; inset: -20vh 0 auto 0; height: 90vh; pointer-events: none; z-index: 0;
+      background:
+        radial-gradient(60% 50% at 70% 30%, rgba(124, 92, 255, 0.14), transparent 70%),
+        radial-gradient(40% 40% at 20% 10%, rgba(255, 255, 255, 0.05), transparent 70%);
+    }
+
+    nav { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -0.01em; text-decoration: none; }
+    .brand img { width: 32px; height: 32px; border-radius: 8px; }
+    .nav-links { display: flex; gap: 22px; font-size: 14px; color: var(--dim); }
+    .nav-links a { text-decoration: none; transition: color 0.15s; }
+    .nav-links a:hover { color: var(--text); }
+
+    .hero { position: relative; z-index: 1; display: grid; grid-template-columns: 1.05fr 1fr; gap: 56px; align-items: center; padding: 48px 0 88px; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); background: var(--surface); border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px; }
+    .eyebrow svg { width: 14px; height: 14px; }
+    h1 { font-size: clamp(40px, 6vw, 68px); line-height: 1.02; letter-spacing: -0.035em; margin: 20px 0 18px; font-weight: 800; }
+    h1 span { color: var(--mute); }
+    .lead { font-size: 19px; color: var(--dim); max-width: 520px; margin: 0 0 32px; }
+
+    .cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 10px; text-decoration: none; cursor: pointer;
+      padding: 15px 24px; border-radius: 999px; font-weight: 650; font-size: 16px; border: 0;
+      transition: transform 0.15s ease, background 0.15s ease, opacity 0.15s;
+    }
+    .btn:active { transform: scale(0.97); }
+    .btn svg { width: 18px; height: 18px; flex: none; }
+    .btn-primary { background: var(--text); color: #0b0b10; }
+    .btn-primary:hover { background: #fff; }
+    .btn-ghost { background: var(--surface2); color: var(--text); }
+    .btn-ghost:hover { background: rgba(255, 255, 255, 0.15); }
+    .btn small { font-weight: 500; opacity: 0.6; }
+    .meta { margin-top: 16px; font-size: 13px; color: var(--mute); display: flex; flex-wrap: wrap; gap: 6px 14px; min-height: 20px; }
+    .meta b { color: var(--dim); font-weight: 600; }
+
+    /* mixer ilustrativo */
+    .mixer {
+      background: linear-gradient(180deg, rgba(255,255,255,0.07), rgba(255,255,255,0.03));
+      border: 1px solid var(--border-strong); border-radius: var(--r-xl); padding: 22px;
+      box-shadow: 0 40px 120px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255,255,255,0.06);
+      backdrop-filter: blur(20px);
+    }
+    .mixer-head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+    .art { width: 52px; height: 52px; border-radius: 12px; background: linear-gradient(135deg, #2a2a35, #121218); display: grid; place-items: center; }
+    .art svg { width: 22px; height: 22px; opacity: 0.7; }
+    .mixer-title { font-weight: 650; }
+    .mixer-sub { font-size: 13px; color: var(--mute); }
+    .pills { display: flex; gap: 8px; margin-left: auto; }
+    .pill { font-size: 12px; padding: 5px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--dim); white-space: nowrap; }
+    .pill.on { background: var(--text); color: #0b0b10; border-color: transparent; font-weight: 600; }
+    .stem { display: grid; grid-template-columns: 36px 74px 1fr 64px; align-items: center; gap: 12px; padding: 9px 0; }
+    .stem + .stem { border-top: 1px solid var(--border); }
+    .ic { width: 36px; height: 36px; border-radius: 50%; background: rgba(255, 255, 255, 0.15); display: grid; place-items: center; }
+    .ic svg { width: 17px; height: 17px; }
+    .name { font-size: 14px; font-weight: 550; }
+    .wave { height: 30px; display: flex; align-items: center; gap: 2px; overflow: hidden; }
+    .wave i { flex: 1; min-width: 2px; height: 100%; border-radius: 2px; background: rgba(255, 255, 255, 0.55); transform-origin: center; animation: pulse 1.6s ease-in-out infinite; }
+    .stem.muted .wave i { background: rgba(255, 255, 255, 0.14); animation: none; }
+    .stem.muted .name { color: var(--mute); }
+    .vol { height: 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.14); position: relative; }
+    .vol::after { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--v, 70%); border-radius: inherit; background: var(--text); }
+    .stem.muted .vol::after { background: rgba(255, 255, 255, 0.3); }
+    .transport { display: flex; align-items: center; gap: 14px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
+    .play { width: 44px; height: 44px; border-radius: 50%; background: var(--text); display: grid; place-items: center; flex: none; }
+    .play svg { width: 18px; height: 18px; margin-left: 2px; }
+    .track { flex: 1; height: 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.14); position: relative; }
+    .track::before { content: ""; position: absolute; left: 30%; width: 22%; top: -6px; bottom: -6px; border-radius: 6px; background: rgba(124, 92, 255, 0.22); border: 1px solid rgba(124, 92, 255, 0.5); }
+    .track::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 41%; border-radius: inherit; background: var(--text); }
+    .chip { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    @keyframes pulse { 0%, 100% { transform: scaleY(var(--a, 0.5)); } 50% { transform: scaleY(var(--b, 0.9)); } }
+    @media (prefers-reduced-motion: reduce) { .wave i { animation: none; transform: scaleY(var(--a, 0.6)); } }
+
+    section { padding: 80px 0; border-top: 1px solid var(--border); }
+    h2 { font-size: clamp(28px, 3.4vw, 40px); letter-spacing: -0.025em; line-height: 1.1; margin: 0 0 14px; font-weight: 750; }
+    .sub { color: var(--dim); font-size: 17px; max-width: 620px; margin: 0 0 40px; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 24px; }
+    .card .ic { margin-bottom: 18px; width: 42px; height: 42px; }
+    .card .ic svg { width: 20px; height: 20px; }
+    .card h3 { margin: 0 0 6px; font-size: 17px; font-weight: 650; }
+    .card p { margin: 0; color: var(--dim); font-size: 15px; }
+
+    .install { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .steps { counter-reset: s; list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+    .steps li { counter-increment: s; display: flex; gap: 14px; align-items: flex-start; color: var(--dim); }
+    .steps li::before { content: counter(s); flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--surface2); color: var(--text); font-size: 14px; font-weight: 650; display: grid; place-items: center; }
+    .steps b { color: var(--text); font-weight: 600; }
+    code, .mono { font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    pre { margin: 12px 0 0; padding: 14px 16px; border-radius: 14px; background: #0c0c12; border: 1px solid var(--border); overflow-x: auto; color: var(--dim); }
+    .note { font-size: 14px; color: var(--mute); margin-top: 14px; }
+    .badge { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 12px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--dim); margin-bottom: 16px; }
+    .badge i { width: 8px; height: 8px; border-radius: 50%; background: var(--mute); }
+    .badge.ok i { background: #30d158; }
+
+    .final { text-align: center; padding: 96px 0; }
+    .final .cta { justify-content: center; }
+    .final .sub { margin: 0 auto 32px; }
+
+    footer { border-top: 1px solid var(--border); padding: 28px 0 40px; color: var(--mute); font-size: 13px; }
+    footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; }
+    footer a { text-decoration: none; }
+    footer a:hover { color: var(--text); }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 900px) {
+      .hero { grid-template-columns: 1fr; gap: 40px; padding: 24px 0 64px; }
+      .grid { grid-template-columns: 1fr 1fr; }
+      .install { grid-template-columns: 1fr; }
+      .nav-links a.opt { display: none; }
+    }
+    @media (max-width: 560px) {
+      .grid { grid-template-columns: 1fr; }
+      .pills { display: none; }
+      .stem { grid-template-columns: 32px 64px 1fr 44px; gap: 10px; }
+      .ic { width: 32px; height: 32px; }
+      .btn { width: 100%; justify-content: center; }
+      section { padding: 56px 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="glow" aria-hidden="true"></div>
+
+  <header class="wrap">
+    <nav>
+      <a class="brand" href="./"><img src="icon.png" alt="" width="32" height="32" />Esdras</a>
+      <div class="nav-links">
+        <a class="opt" href="#recursos">Recursos</a>
+        <a class="opt" href="#instalar">Instalar</a>
+        <a data-link="releases" href="https://github.com/othiagobruno/esdras/releases">Versões</a>
+      </div>
+    </nav>
+
+    <div class="hero">
+      <div>
+        <span class="eyebrow">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.3 1.2 9.7.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.1-1.2 2.9-2.4.9-1.3 1.3-2.7 1.3-2.7s-2.4-1-2.4-3.9zM14 5.5c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"/></svg>
+          Grátis para Mac
+        </span>
+        <h1>Toque junto com<br />qualquer música.<br /><span>Faixa por faixa.</span></h1>
+        <p class="lead">Separe voz, violão, bateria, baixo e teclado de qualquer música do YouTube ou do seu computador. Mude o tom e o andamento, repita um trecho e treine no seu ritmo.</p>
+        <div class="cta">
+          <a class="btn btn-primary" id="dl-main" href="https://github.com/othiagobruno/esdras/releases/latest/download/Esdras-arm64.dmg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12m0 0 5-5m-5 5-5-5M5 20h14"/></svg>
+            <span id="dl-main-label">Baixar para Mac</span>
+          </a>
+          <a class="btn btn-ghost" id="dl-alt" href="https://github.com/othiagobruno/esdras/releases/latest/download/Esdras-x64.dmg">
+            <span id="dl-alt-label">Mac com Intel</span>
+          </a>
+        </div>
+        <div class="meta" id="meta"><span>macOS 12 ou mais recente</span></div>
+      </div>
+
+      <div class="mixer" aria-hidden="true">
+        <div class="mixer-head">
+          <div class="art"><svg viewBox="0 0 24 24" fill="white"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+          <div>
+            <div class="mixer-title">Sua música</div>
+            <div class="mixer-sub">6 faixas · Tom +2 · 90%</div>
+          </div>
+          <div class="pills"><span class="pill on">Todas</span><span class="pill">Sem voz</span></div>
+        </div>
+        <div id="stems"></div>
+        <div class="transport">
+          <div class="play"><svg viewBox="0 0 24 24" fill="#0b0b10"><path d="M7 4.5v15l13-7.5z"/></svg></div>
+          <span class="chip">1:24</span>
+          <div class="track"></div>
+          <span class="chip">Loop A–B</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section id="recursos">
+      <div class="wrap">
+        <h2>Tudo que você precisa para ensaiar.</h2>
+        <p class="sub">A separação roda nos nossos servidores com inteligência artificial; o Esdras toca as faixas sincronizadas, com controle total de cada uma.</p>
+        <div class="grid">
+          <div class="card">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><path d="M4 9v6M8 6v12M12 3v18M16 7v10M20 10v4"/></svg></div>
+            <h3>6 faixas separadas</h3>
+            <p>Voz, violão, bateria, baixo, teclado e o resto da banda, cada uma com volume, mudo e solo.</p>
+          </div>
+          <div class="card">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+            <h3>Mude o tom</h3>
+            <p>Suba ou desça até 12 semitons para cantar ou tocar no tom que funciona para você.</p>
+          </div>
+          <div class="card">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg></div>
+            <h3>Andamento sem mudar o tom</h3>
+            <p>Diminua para 50% e pegue a passagem difícil, depois volte ao normal.</p>
+          </div>
+          <div class="card">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></div>
+            <h3>Loop A–B</h3>
+            <p>Marque o começo e o fim de um trecho e repita quantas vezes precisar.</p>
+          </div>
+          <div class="card">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="4"/><path d="M10 9.5v5l4.5-2.5z" fill="white"/></svg></div>
+            <h3>Playlists do YouTube</h3>
+            <p>Cole o link de uma música ou de uma playlist inteira e o Esdras baixa e separa tudo.</p>
+          </div>
+          <div class="card">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a5 5 0 0 1-.6-10A6 6 0 0 1 18 8a4.5 4.5 0 0 1-.5 10"/><path d="M12 12v8m-3-3 3 3 3-3"/></svg></div>
+            <h3>Sua biblioteca em todo lugar</h3>
+            <p>Entre com sua conta e encontre as mesmas músicas no Mac e no celular.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="instalar">
+      <div class="wrap install">
+        <div>
+          <h2>Instalar no Mac</h2>
+          <p class="sub">Leva menos de um minuto.</p>
+          <ol class="steps">
+            <li><span>Baixe o arquivo <b id="file-name">Esdras-arm64.dmg</b> (ou <b>Esdras-x64.dmg</b> se o seu Mac for Intel).</span></li>
+            <li><span>Abra o arquivo baixado e arraste o <b>Esdras</b> para a pasta <b>Aplicativos</b>.</span></li>
+            <li id="step-open"><span>Na primeira vez, clique com o <b>botão direito</b> no Esdras, escolha <b>Abrir</b> e confirme. Depois disso ele abre normalmente.</span></li>
+            <li id="step-open-notarized" class="hidden"><span>Abra o <b>Esdras</b> pelo Launchpad ou pela pasta Aplicativos.</span></li>
+          </ol>
+          <p class="note">Qual é o meu Mac? Menu Apple → Sobre Este Mac. Se aparecer “Apple M1”, “M2”, “M3” ou “M4”, use a versão Apple Silicon.</p>
+        </div>
+        <div class="card">
+          <span class="badge" id="sig-badge"><i></i><span id="sig-text">Build automático e verificável</span></span>
+          <h3>Seguro de verificar</h3>
+          <p>Cada versão é compilada automaticamente pelo GitHub a partir do código-fonte e publicada com a soma SHA-256 e um atestado de origem assinado.</p>
+          <pre class="mono">shasum -a 256 -c SHA256SUMS.txt
+gh attestation verify Esdras-arm64.dmg \
+  -R <span data-repo>othiagobruno/esdras</span></pre>
+          <p class="note"><a id="sums" href="https://github.com/othiagobruno/esdras/releases/latest/download/SHA256SUMS.txt">Baixar SHA256SUMS.txt</a></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="final">
+      <div class="wrap">
+        <h2>Pronto para ensaiar?</h2>
+        <p class="sub">Baixe o Esdras grátis e separe sua primeira música em minutos.</p>
+        <div class="cta">
+          <a class="btn btn-primary" id="dl-final" href="https://github.com/othiagobruno/esdras/releases/latest/download/Esdras-arm64.dmg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12m0 0 5-5m-5 5-5-5M5 20h14"/></svg>
+            Baixar para Mac
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>© <span id="year">2026</span> Esdras</span>
+      <span>
+        <a data-link="releases" href="https://github.com/othiagobruno/esdras/releases">Todas as versões</a> ·
+        <a data-link="repo" href="https://github.com/othiagobruno/esdras">Código-fonte</a>
+      </span>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      // othiagobruno.github.io/esdras -> othiagobruno/esdras (funciona também em forks)
+      var repo = 'othiagobruno/esdras';
+      var host = location.hostname.match(/^([^.]+)\.github\.io$/);
+      var seg = location.pathname.split('/').filter(Boolean)[0];
+      if (host && seg) repo = host[1] + '/' + seg;
+      var base = 'https://github.com/' + repo;
+      var dl = function (file) { return base + '/releases/latest/download/' + file; };
+
+      document.querySelectorAll('[data-link="releases"]').forEach(function (a) { a.href = base + '/releases'; });
+      document.querySelectorAll('[data-link="repo"]').forEach(function (a) { a.href = base; });
+      document.querySelectorAll('[data-repo]').forEach(function (el) { el.textContent = repo; });
+      document.getElementById('sums').href = dl('SHA256SUMS.txt');
+      document.getElementById('year').textContent = new Date().getFullYear();
+
+      // mixer ilustrativo
+      var stems = [
+        ['Voz', '<path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"/>', 82, false],
+        ['Violão', '<path d="M19.6 2.4 14 8l-1.3-.2a5 5 0 1 0 3.5 3.5L16 10l5.6-5.6z"/><circle cx="9.5" cy="14.5" r="1.6" fill="#1b1b22"/>', 70, false],
+        ['Bateria', '<ellipse cx="12" cy="9" rx="8" ry="3.5"/><path d="M4 9v6c0 1.9 3.6 3.5 8 3.5s8-1.6 8-3.5V9" fill="none" stroke="white" stroke-width="2"/>', 64, true],
+        ['Baixo', '<path d="M20 3l1 1-6.5 6.5.4 1.6a4.5 4.5 0 1 1-3.4-3.4l1.6.4z"/>', 76, false],
+        ['Teclado', '<rect x="2" y="5" width="20" height="14" rx="3" fill="none" stroke="white" stroke-width="2"/><path d="M8 5v8M12 5v8M16 5v8" stroke="white" stroke-width="2"/>', 58, false],
+        ['Outros', '<circle cx="6" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="18" cy="12" r="2"/>', 46, false],
+      ];
+      var root = document.getElementById('stems');
+      var seed = 7;
+      var rand = function () { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+      stems.forEach(function (s, idx) {
+        var bars = '';
+        for (var i = 0; i < 42; i++) {
+          var a = (0.15 + rand() * 0.55).toFixed(2), b = (0.35 + rand() * 0.65).toFixed(2);
+          bars += '<i style="--a:' + a + ';--b:' + b + ';animation-delay:-' + (rand() * 1.6).toFixed(2) + 's"></i>';
+        }
+        var row = document.createElement('div');
+        row.className = 'stem' + (s[3] ? ' muted' : '');
+        row.innerHTML =
+          '<div class="ic"><svg viewBox="0 0 24 24" fill="white">' + s[1] + '</svg></div>' +
+          '<div class="name">' + s[0] + '</div><div class="wave">' + bars + '</div>' +
+          '<div class="vol" style="--v:' + s[2] + '%"></div>';
+        root.appendChild(row);
+      });
+
+      // Apple Silicon ou Intel? (Chrome/Edge informam a arquitetura; no Safari usamos a GPU como pista)
+      var isMac = /Mac/.test(navigator.platform || navigator.userAgent);
+      function setArch(arch) {
+        var main = arch === 'x64' ? 'Esdras-x64.dmg' : 'Esdras-arm64.dmg';
+        var alt = arch === 'x64' ? 'Esdras-arm64.dmg' : 'Esdras-x64.dmg';
+        document.getElementById('dl-main').href = dl(main);
+        document.getElementById('dl-final').href = dl(main);
+        document.getElementById('dl-alt').href = dl(alt);
+        document.getElementById('file-name').textContent = main;
+        document.getElementById('dl-main-label').innerHTML = isMac
+          ? 'Baixar para Mac <small>· ' + (arch === 'x64' ? 'Intel' : 'Apple Silicon') + '</small>'
+          : 'Baixar para Mac <small>· Apple Silicon</small>';
+        document.getElementById('dl-alt-label').textContent = arch === 'x64' ? 'Mac com Apple Silicon' : 'Mac com Intel';
+      }
+      function guessByGpu() {
+        try {
+          var gl = document.createElement('canvas').getContext('webgl');
+          var ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+          var r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
+          if (/Intel|AMD|Radeon|NVIDIA/i.test(r)) return 'x64';
+        } catch (e) {}
+        return 'arm64';
+      }
+      setArch(isMac ? guessByGpu() : 'arm64');
+      if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+        navigator.userAgentData.getHighEntropyValues(['architecture']).then(function (v) {
+          if (v.architecture === 'x86') setArch('x64');
+          else if (v.architecture === 'arm') setArch('arm64');
+        }).catch(function () {});
+      }
+
+      // versão mais recente (só informação: os links acima já apontam sempre para a última versão)
+      fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (rel) {
+          if (!rel || !rel.tag_name) return;
+          var meta = document.getElementById('meta');
+          var date = new Date(rel.published_at).toLocaleDateString('pt-BR', { day: 'numeric', month: 'short', year: 'numeric' });
+          var dmg = (rel.assets || []).find(function (a) { return a.name === 'Esdras-arm64.dmg'; });
+          var size = dmg ? ' · ' + Math.round(dmg.size / 1048576) + ' MB' : '';
+          meta.innerHTML = '<span><b>Versão ' + rel.tag_name.replace(/^v/, '') + '</b></span><span>' + date + size + '</span><span>macOS 12 ou mais recente</span>';
+          var notarized = (rel.body || '').indexOf('esdras:notarized') >= 0;
+          if (notarized) {
+            document.getElementById('step-open').classList.add('hidden');
+            document.getElementById('step-open-notarized').classList.remove('hidden');
+            document.getElementById('sig-badge').classList.add('ok');
+            document.getElementById('sig-text').textContent = 'Assinado e notarizado pela Apple';
+          }
+        })
+        .catch(function () {});
+    })();
+  </script>
+</body>
+</html>

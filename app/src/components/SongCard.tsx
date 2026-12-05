@@ -14,10 +14,12 @@ import { ProgressBar, T } from './ui';
 export function statusInfo(song: Song): { text: string; color: string } {
   switch (song.status) {
     case 'downloading':
-      return { text: 'Baixando do YouTube…', color: C.youtube };
+      return { text: song.detail ? 'Aguardando o YouTube · nova tentativa em breve' : 'Baixando do YouTube…', color: C.youtube };
     case 'uploaded':
     case 'processing':
-      return { text: song.progress > 0 ? `Separando faixas · ${song.progress}%` : 'Separando faixas…', color: C.warning };
+      if (song.progress > 0) return { text: `Separando faixas · ${song.progress}%`, color: C.warning };
+      if (song.detail) return { text: song.detail.replace('Na fila do separador', 'Na fila'), color: C.warning };
+      return { text: 'Separando faixas…', color: C.warning };
     case 'succeeded':
       return { text: `${song.stems.length} faixas`, color: C.success };
     case 'failed':

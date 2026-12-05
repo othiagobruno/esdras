@@ -47,6 +47,8 @@ export interface Song {
   status: SongStatus;
   progress: number;
   error: string;
+  /** o que está acontecendo agora (fila do separador, nova tentativa do download...) */
+  detail?: string;
   originalName: string;
   sizeBytes: number;
   bpm: number;
@@ -151,6 +153,8 @@ export const api = {
     request<{ song: Song }>('PATCH', `/v1/songs/${id}`, data).then((r) => r.song),
   deleteSong: (id: string) => request<{ ok: boolean }>('DELETE', `/v1/songs/${id}`),
   retrySong: (id: string) => request<{ song: Song }>('POST', `/v1/songs/${id}/retry`).then((r) => r.song),
+  /** Tenta de novo todas as músicas com falha; devolve quantas voltaram para a fila. */
+  retryFailed: () => request<{ retried: number }>('POST', '/v1/songs/retry-failed').then((r) => r.retried),
 
   requestPitch: (id: string, semitones: number) =>
     request<{ render: Render }>('POST', `/v1/songs/${id}/pitch`, { semitones }).then((r) => r.render),

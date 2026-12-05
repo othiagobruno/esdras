@@ -9,7 +9,7 @@
     "build:web": "node scripts/build-web.mjs",
     "start": "electron .",
     "dev": "npm run build:web && electron .",
-    "dist:mac": "npm run build:web && electron-builder --mac",
+    "dist:mac": "npm run build:web && electron-builder --mac --publish never",
     "pack": "npm run build:web && electron-builder --mac --dir"
   },
   "build": {
@@ -43,11 +43,17 @@
         }
       ],
       "icon": "build/icon.png",
-      "darkModeSupport": true
+      "darkModeSupport": true,
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "artifactName": "Esdras-${arch}.${ext}"
     },
     "dmg": {
-      "title": "Esdras"
-    }
+      "title": "Esdras",
+      "artifactName": "Esdras-${arch}.${ext}"
+    },
+    "publish": null
   },
   "devDependencies": {
     "electron": "^39.8.10",

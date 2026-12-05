@@ -77,6 +77,9 @@ const DEFAULT_MIX: TrackMix = { volume: 1, muted: false, solo: false };
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+/** O motor que está tocando agora: só uma música toca por vez no app inteiro. */
+let onAir: EngineCore | null = null;
+
 export class EngineCore {
   private voices = new Map<string, Voice>();
   private master: Voice | null = null;
@@ -206,6 +209,9 @@ export class EngineCore {
 
   play() {
     if (!this.state.ready || this.state.playing) return;
+    // outra música tocando (outra tela ainda aberta): pausa aquela antes
+    if (onAir && onAir !== this) onAir.pause();
+    onAir = this;
     // dentro do toque do usuário: libera o áudio no navegador
     this.voices.forEach((v) => v.unlock?.());
     this.emit({ playing: true });
@@ -219,6 +225,11 @@ export class EngineCore {
       this.emit({ position: t });
       if (this.state.playing) await this.startAll();
     });
+  }
+
+  /** Para a música que estiver tocando em outro motor (ao abrir outra música). */
+  stopOthers() {
+    if (onAir && onAir !== this) onAir.pause();
   }
 
   pause() {
@@ -409,6 +420,7 @@ export class EngineCore {
 
   dispose() {
     this.disposed = true;
+    if (onAir === this) onAir = null;
     this.loadSeq++;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;

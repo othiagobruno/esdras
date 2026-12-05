@@ -49,7 +49,13 @@ export function Sidebar() {
           return (
             <Pressable
               key={s.id}
-              onPress={() => router.navigate(`/song/${s.id}`)}
+              onPress={() => {
+                if (active) return;
+                // de uma música para outra: substitui a tela em vez de empilhar. Assim a anterior
+                // fecha (para de tocar e libera a memória) e não ficam várias abertas por trás.
+                if (path.startsWith('/song/')) router.replace(`/song/${s.id}`);
+                else router.navigate(`/song/${s.id}`);
+              }}
               accessibilityRole="button"
               accessibilityLabel={s.title}
               style={(st) => [styles.song, active ? styles.active : isHovered(st) && styles.hover]}>

@@ -48,6 +48,8 @@ export function useMixer(song: Song) {
   // cria o motor
   useEffect(() => {
     const engine = new MultiTrackEngine();
+    // abriu outra música: a anterior (se ainda estiver aberta por trás) para de tocar
+    engine.stopOthers();
     engineRef.current = engine;
     const unsub = engine.subscribe(setEngineState);
     return () => {

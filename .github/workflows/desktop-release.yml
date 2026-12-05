@@ -3,7 +3,7 @@
 # A cada push na main:
 #   1. compila o app (Expo web + Electron) para Apple Silicon e Intel;
 #   2. assina: com Developer ID + notarização da Apple quando os segredos existem;
-#      sem eles, assinatura ad-hoc (o Mac pede "Abrir" com o botão direito na primeira vez);
+#      sem eles, assinatura ad-hoc (na primeira vez: Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim);
 #   3. gera SHA256SUMS.txt e um atestado de origem assinado (Sigstore) de cada arquivo;
 #   4. publica a release vX.Y.<número do build> — os arquivos têm nomes fixos, então
 #      https://github.com/<repo>/releases/latest/download/Esdras-arm64.dmg é sempre a versão mais nova;
@@ -138,7 +138,7 @@ jobs:
           case "$SIGNING" in
             notarized)    sig="Assinado com Developer ID e notarizado pela Apple. <!-- esdras:notarized -->" ;;
             developer-id) sig="Assinado com Developer ID (sem notarização)." ;;
-            *)            sig="Assinatura ad-hoc. Na primeira vez, clique com o botão direito no Esdras e escolha **Abrir**." ;;
+            *)            sig="Assinatura ad-hoc (ainda sem notarização da Apple). Na primeira vez o macOS avisa que não pôde verificar o app: clique em **Concluído**, vá em **Ajustes do Sistema → Privacidade e Segurança**, clique em **Abrir Mesmo Assim** e confirme com sua senha. Ou, no Terminal: \`xattr -dr com.apple.quarantine /Applications/Esdras.app\`" ;;
           esac
           {
             echo "## Esdras $VERSION para Mac"

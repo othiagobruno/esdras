@@ -132,6 +132,7 @@
     code, .mono { font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
     pre { margin: 12px 0 0; padding: 14px 16px; border-radius: 14px; background: #0c0c12; border: 1px solid var(--border); overflow-x: auto; color: var(--dim); }
     .note { font-size: 14px; color: var(--mute); margin-top: 14px; }
+    .note .cmd { font-size: 12.5px; color: var(--text); background: var(--surface2); padding: 2px 6px; border-radius: 6px; user-select: all; overflow-wrap: anywhere; }
     .badge { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 12px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--dim); margin-bottom: 16px; }
     .badge i { width: 8px; height: 8px; border-radius: 50%; background: var(--mute); }
     .badge.ok i { background: #30d158; }
@@ -264,9 +265,11 @@
           <ol class="steps">
             <li><span>Baixe o arquivo <b id="file-name">Esdras-arm64.dmg</b> (ou <b>Esdras-x64.dmg</b> se o seu Mac for Intel).</span></li>
             <li><span>Abra o arquivo baixado e arraste o <b>Esdras</b> para a pasta <b>Aplicativos</b>.</span></li>
-            <li id="step-open"><span>Na primeira vez, clique com o <b>botão direito</b> no Esdras, escolha <b>Abrir</b> e confirme. Depois disso ele abre normalmente.</span></li>
+            <li id="step-open"><span>Abra o <b>Esdras</b>. Na primeira vez o macOS avisa que não pôde verificar o app: clique em <b>Concluído</b> (não em Mover para o Lixo).</span></li>
+            <li id="step-allow"><span>Vá em <b>Ajustes do Sistema → Privacidade e Segurança</b>, role até o fim, clique em <b>Abrir Mesmo Assim</b> ao lado de “Esdras” e confirme com sua senha. Depois disso ele abre direto.</span></li>
             <li id="step-open-notarized" class="hidden"><span>Abra o <b>Esdras</b> pelo Launchpad ou pela pasta Aplicativos.</span></li>
           </ol>
+          <p class="note" id="note-terminal">Prefere o Terminal? Com o Esdras já em Aplicativos, rode <code class="cmd">xattr -dr com.apple.quarantine /Applications/Esdras.app</code> e ele abre direto.</p>
           <p class="note">Qual é o meu Mac? Menu Apple → Sobre Este Mac. Se aparecer “Apple M1”, “M2”, “M3” ou “M4”, use a versão Apple Silicon.</p>
         </div>
         <div class="card">
@@ -391,7 +394,9 @@ gh attestation verify Esdras-arm64.dmg \
           meta.innerHTML = '<span><b>Versão ' + rel.tag_name.replace(/^v/, '') + '</b></span><span>' + date + size + '</span><span>macOS 12 ou mais recente</span>';
           var notarized = (rel.body || '').indexOf('esdras:notarized') >= 0;
           if (notarized) {
-            document.getElementById('step-open').classList.add('hidden');
+            ['step-open', 'step-allow', 'note-terminal'].forEach(function (id) {
+              document.getElementById(id).classList.add('hidden');
+            });
             document.getElementById('step-open-notarized').classList.remove('hidden');
             document.getElementById('sig-badge').classList.add('ok');
             document.getElementById('sig-text').textContent = 'Assinado e notarizado pela Apple';

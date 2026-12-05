@@ -121,7 +121,8 @@ Assinatura (segredos em *Settings → Secrets and variables → Actions*):
 | `APPLE_API_KEY` | chave da App Store Connect (`.p8`) em base64 — para notarizar |
 | `APPLE_API_KEY_ID` / `APPLE_API_ISSUER` | ID da chave e Issuer ID |
 
-Sem `CSC_LINK` a release sai com assinatura ad-hoc (na primeira vez: botão direito → Abrir). Com `CSC_LINK` e as
+Sem `CSC_LINK` a release sai com assinatura ad-hoc: na primeira vez o macOS bloqueia e é preciso liberar em
+Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim. Com `CSC_LINK` e as
 três chaves da Apple, sai assinada e notarizada, e o Mac abre direto. Para mudar a versão base, edite `version` em
 `desktop/package.json` (o último número é o número do build).
 

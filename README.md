@@ -163,9 +163,21 @@ três chaves da Apple, sai assinada e notarizada, e o Mac abre direto. Para muda
 
 ```bash
 cd app
-npx eas-cli@latest init            # vincula o projeto à sua conta Expo
-EXPO_PUBLIC_API_URL=https://... npx eas-cli@latest update --branch production --message "Esdras"
+npm install                        # o eas-cli lê o app.json com os plugins instalados
+npx eas-cli@latest init            # só na primeira vez: vincula o projeto à sua conta Expo
+npx eas-cli@latest update --branch production --environment production --message "Esdras"
 ```
+
+Desde o SDK 55 o `eas update` exige `--environment` e usa só as variáveis guardadas nesse ambiente do EAS: o
+`app/.env` local não entra no pacote. O ambiente `production` deste projeto não define `EXPO_PUBLIC_API_URL`,
+então o app publicado usa `extra.apiUrl` de [`app/app.json`](app/app.json). Para apontar para outra API, mude esse
+campo ou grave a variável no EAS, que tem prioridade:
+
+```bash
+npx eas-cli@latest env:set production --name EXPO_PUBLIC_API_URL --value https://... --visibility plaintext
+```
+
+Para ver o que está publicado: `npx eas-cli@latest update:list --branch production`.
 
 `eas update` publica para o Expo Go/dev builds. Para as lojas: `npx eas-cli@latest build -p ios|android` e `eas submit`.
 

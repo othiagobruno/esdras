@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -81,8 +82,8 @@ func main() {
 		}
 	}()
 
-	log.Printf("esdras-api na porta %s · %d CPU · dados em %s · separador=%s · mídia=%s",
-		cfg.Port, runtime.GOMAXPROCS(0), cfg.DataDir, orDash(cfg.separatorTarget()), orDash(cfg.MediaURL))
+	log.Printf("esdras-api na porta %s · usando %d CPU (máquina: %d CPU, %s de memória) · dados em %s · separador=%s · mídia=%s",
+		cfg.Port, runtime.GOMAXPROCS(0), runtime.NumCPU(), hostMemory(), cfg.DataDir, orDash(cfg.separatorTarget()), orDash(cfg.MediaURL))
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("servidor: %v", err)
 	}
@@ -192,6 +193,23 @@ func limitMemory() {
 		}
 	}
 	debug.SetMemoryLimit(limit)
+}
+
+// hostMemory lê a memória total da máquina (só para o log de partida: ajuda a dimensionar os
+// limites dos serviços).
+func hostMemory() string {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return "?"
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
+			if kb, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+				return fmt.Sprintf("%.1f GB", float64(kb)/(1<<20))
+			}
+		}
+	}
+	return "?"
 }
 
 func orDash(s string) string {

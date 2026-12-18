@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -869,14 +870,31 @@ def maintenance():
             log(f"manutenção: {e!r}")
 
 
+def make_server(port, handler):
+    """Escuta em IPv4 e IPv6 (a rede privada entre os serviços pode usar qualquer um dos dois)."""
+    class DualStack(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+        daemon_threads = True
+
+        def server_bind(self):
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            super().server_bind()
+
+    try:
+        return DualStack(("::", port), handler)
+    except OSError:
+        server = ThreadingHTTPServer(("0.0.0.0", port), handler)
+        server.daemon_threads = True
+        return server
+
+
 def main():
     shutil.rmtree(WORK, ignore_errors=True)  # sobras de antes de um reinício
     os.makedirs(WORK, exist_ok=True)
     threading.Thread(target=maintenance, daemon=True).start()
     log(f"ouvindo na porta {PORT} (yt-dlp {yt_dlp.version.__version__}; {MAX_PARALLEL_DOWNLOADS} download e "
         f"{MAX_PARALLEL_FFMPEG} ffmpeg por vez; PO Token: {pot.status()}; atualização automática: {'sim' if AUTO_UPDATE else 'não'})")
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    server.daemon_threads = True
+    server = make_server(PORT, Handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

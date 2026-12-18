@@ -156,11 +156,17 @@ func (a *App) stats(w http.ResponseWriter, r *http.Request) error {
 	bytes, files := a.files.Usage()
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
+	total, avail := meminfo("MemTotal:"), meminfo("MemAvailable:")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"counts":     counts,
 		"disk":       map[string]any{"bytes": bytes, "files": files},
 		"memory":     map[string]any{"heapBytes": m.HeapAlloc, "sysBytes": m.Sys},
 		"goroutines": runtime.NumGoroutine(),
+		// a máquina inteira (todos os projetos) e os limites deste contêiner
+		"host": map[string]any{"cpus": runtime.NumCPU(), "load": firstLine("/proc/loadavg"),
+			"memoryBytes": total, "memoryAvailableBytes": avail},
+		"limits": map[string]any{"cpu": firstLine("/sys/fs/cgroup/cpu.max"), "memory": firstLine("/sys/fs/cgroup/memory.max"),
+			"memoryUsed": firstLine("/sys/fs/cgroup/memory.current")},
 	})
 	return nil
 }
@@ -195,21 +201,36 @@ func limitMemory() {
 	debug.SetMemoryLimit(limit)
 }
 
-// hostMemory lê a memória total da máquina (só para o log de partida: ajuda a dimensionar os
-// limites dos serviços).
-func hostMemory() string {
+// meminfo lê um campo de /proc/meminfo (da máquina inteira), em bytes; 0 se não existir.
+func meminfo(field string) int64 {
 	b, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
-		return "?"
+		return 0
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
-			if kb, err := strconv.ParseInt(f[1], 10, 64); err == nil {
-				return fmt.Sprintf("%.1f GB", float64(kb)/(1<<20))
-			}
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == field {
+			kb, _ := strconv.ParseInt(f[1], 10, 64)
+			return kb << 10
 		}
 	}
+	return 0
+}
+
+// hostMemory é a memória total da máquina, para o log de partida (ajuda a dimensionar os limites).
+func hostMemory() string {
+	if b := meminfo("MemTotal:"); b > 0 {
+		return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
+	}
 	return "?"
+}
+
+func firstLine(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	return strings.TrimSpace(line)
 }
 
 func orDash(s string) string {

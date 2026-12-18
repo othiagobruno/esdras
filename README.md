@@ -6,73 +6,79 @@ Separe **voz, violão/guitarra, bateria, baixo, teclado** (e "outros") de qualqu
 |---|---|
 | [`app/`](app) | App **Expo** (roda no **Expo Go**; iOS, Android e web) |
 | [`desktop/`](desktop) | App para **Mac** com **Electron** (empacota o build web do app Expo) |
-| [`api/`](api) | API em **Go** rodando em **Cloudflare Workers** (Wasm) — D1, R2, Queues, cron |
-| [`ytdl/`](ytdl) | Serviço de mídia: Worker + **Cloudflare Containers** — `yt-dlp`/`ffmpeg` e o **separador Demucs** |
+| [`api/`](api) | API em **Go** (um binário, SQLite embutido): dados, arquivos e a fila de trabalhos |
+| [`media/`](media) | Serviço de mídia: `yt-dlp` (YouTube) e `ffmpeg` + Rubber Band (tom e mix) |
+| [`separator/`](separator) | Separador de faixas: **Demucs** `htdemucs_6s` em CPU |
 | [`firebase/`](firebase) | Configuração do Firebase Auth (e-mail e senha) |
-| [`scripts/deploy-cloudflare.sh`](scripts/deploy-cloudflare.sh) | Deploy completo do backend |
 
 ## Produção
 
-- API: `https://esdras-api.inside-tech.workers.dev` (o `esdras-ytdl` não tem URL pública; só a API o acessa)
+O backend roda inteiro no **qhost** (projeto `esdras`, três serviços construídos a partir deste repositório).
+
+- API: `https://api-o45p.qhost.dev` — a única com endereço público. `media` e `separator` só existem na rede privada do projeto.
 - App (Expo Go): projeto `@othiagobruno/esdras-app`, branch `production` no EAS Update
 - Mac: página de download em `https://othiagobruno.github.io/esdras/` (pasta [`site/`](site)); instaladores na [última release](https://github.com/othiagobruno/esdras/releases/latest) — veja [Releases do Mac](#releases-do-mac).
 
 ## Como funciona
 
 ```
-App (Expo Go / Mac) ──► esdras-api (Go/Wasm no Workers) ──► D1 (dados) + R2 (áudio)
-                              └─► esdras-ytdl (service binding) ──► Queue
-                                    ├─► Container separador: Demucs htdemucs_6s em CPU (4 vCPU)
-                                    └─► Container de mídia: yt-dlp + ffmpeg
-                                          • baixa do YouTube / YouTube Music
-                                          • renderiza tom (Rubber Band) e exporta mix
+App (Expo Go / Mac) ──► api (Go)  ── volume /data: SQLite + áudio + segredos
+                          │  fila própria (download → separação → renderização)
+                          ├─► media      yt-dlp + ffmpeg: baixa do YouTube, muda o tom, exporta o mix
+                          └─► separator  Demucs htdemucs_6s: voz, violão, bateria, baixo, teclado, outros
 ```
 
 - **Sem login obrigatório:** cada aparelho gera um ID secreto (SecureStore) e troca por um token de sessão (`POST /v1/session`).
-- **Conta opcional (e-mail e senha):** Firebase Authentication no projeto `esdras-app-4ead`. O app manda e-mail/senha para `POST /v1/auth/login`; o Worker fala com o Identity Toolkit (`FIREBASE_API_KEY`, a chave Web pública) e passa a biblioteca do aparelho para a conta. Qualquer aparelho que entrar na conta vê as mesmas músicas. Provedor ativado com `cd firebase && firebase deploy --only auth`.
-- **Separação:** upload → R2 → fila → Container separador com Demucs `htdemucs_6s` (≈1 min para uma música de 3 min) → faixas no R2, com progresso ao vivo. Alternativa: `SEPARATOR=replicate` (+ `REPLICATE_API_TOKEN`) usa o Demucs no Replicate.
+- **Conta opcional (e-mail e senha):** Firebase Authentication no projeto `esdras-app-4ead` — a única dependência fora do qhost. O app manda e-mail/senha para `POST /v1/auth/login`; a API fala com o Identity Toolkit (`FIREBASE_API_KEY`, a chave Web pública) e passa a biblioteca do aparelho para a conta. Provedor ativado com `cd firebase && firebase deploy --only auth`.
+- **Separação:** upload → disco → fila → separador → seis faixas em MP3 (256 kbps), com progresso ao vivo, tom e andamento estimados.
+- **Sem trabalho repetido:** a mesma música (mesmo vídeo do YouTube ou mesmo arquivo, pelo sha256) é baixada e separada uma vez só; quem a importar depois recebe as faixas prontas na hora.
+- **Fila justa:** uma música por vez em cada etapa, alternando entre os usuários (uma playlist de 50 músicas não trava quem enviou uma só). Se o YouTube limitar o servidor, os downloads fazem uma pausa e voltam sozinhos.
 - **Tom:** renderizado no servidor (ffmpeg + rubberband, preservando formantes na voz) e guardado em cache por semitom.
 - **Andamento:** no aparelho (`expo-audio`, `setPlaybackRate` com correção de tom), de 50% a 150%.
 - **Mixer:** 6 players sincronizados (correção de deriva), volume, mudo, solo, predefinições ("Sem voz"...), loop A‑B, exportar MP3, compartilhar faixas.
-- **YouTube:** links de vídeo, música, álbum ou playlist (até 50 por vez, 20 min por música).
+- **YouTube:** links de vídeo, música, álbum ou playlist (20 min por música).
+
+### Consumo do servidor
+
+Os três serviços foram feitos para dividir uma máquina pequena com outros projetos:
+
+| Serviço | Parado | Trabalhando | Limite no qhost |
+|---|---|---|---|
+| `api` | ~5 MB | ~25 MB; uploads e downloads passam direto para o disco | 0,5 vCPU · 256 MB |
+| `media` | ~100 MB | um download e um `ffmpeg` por vez (uma thread cada); o provedor de PO Token (Node) só fica ligado enquanto há downloads | 0,5 vCPU · 768 MB |
+| `separator` | ~30 MB (o modelo sai da memória depois de 2 min sem fila) | ~2 GB fixos, seja a música de 3 ou de 20 minutos; threads = limite de CPU do contêiner | 1 vCPU · 3 GB |
+
+O separador não usa o `python -m demucs` (que carrega a música e as seis faixas inteiras na memória: 4,8 GB numa música de 8 minutos). O [`engine.py`](separator/engine.py) aplica o mesmo modelo, com os mesmos blocos e pesos — o resultado é idêntico —, lendo o áudio do disco e gravando os MP3 aos poucos.
+
+A velocidade da separação depende só da CPU que o `separator` pode usar. Para acelerar, aumente o `cpuLimit` dele (as threads acompanham sozinhas). `GET /v1/internal/stats` (com `X-Internal-Token`) mostra as filas, o disco usado, a carga da máquina e os limites do contêiner.
 
 ## Rodando localmente
 
-Pré‑requisitos: Node 20+, Go 1.24+, Python 3.11+ com `yt-dlp`, `ffmpeg` e (opcional) Deno.
+Pré‑requisitos: Node 20+, Go 1.25+, Python 3.12 e `ffmpeg` (com `ffprobe`); Deno é recomendado para o `yt-dlp`.
 
 ```bash
-# 1) servidor yt-dlp/ffmpeg local (o mesmo código do Container)
-python3 -m venv .venv && .venv/bin/pip install "yt-dlp[default]"
-PORT=8090 INTERNAL_TOKEN=dev-internal-token .venv/bin/python ytdl/container/server.py
+# 1) serviço de mídia
+python3 -m venv .venv && .venv/bin/pip install -r media/requirements.txt
+PORT=8090 INTERNAL_TOKEN=dev-internal-token .venv/bin/python media/server.py
 ```
 
 ```bash
-# 2) API + ytdl (em outro terminal). SEPARATOR:mock copia o original em cada faixa (sem custo do Replicate)
-cd api && npm install && cd ../ytdl && npm install && cd ../api
-npx wrangler d1 migrations apply esdras-db --local
-npx wrangler dev -c wrangler.jsonc -c ../ytdl/wrangler.jsonc --var SEPARATOR:mock --port 8787
+# 2) API (em outro terminal). SEPARATOR=mock copia o original em cada faixa, sem rodar o Demucs
+cd api
+PORT=8787 DATA_DIR=./data INTERNAL_TOKEN=dev-internal-token SEPARATOR=mock \
+  MEDIA_URL=http://localhost:8090 INTERNAL_BASE_URL=http://localhost:8787 go run .
 ```
 
-Para separar de verdade localmente, rode o separador no Docker e aponte o ytdl para ele:
+Para separar de verdade, rode também o separador e troque `SEPARATOR=mock` por `SEPARATOR_URL=http://localhost:8098`:
 
 ```bash
-docker build -t esdras-separator ytdl/separator
-docker run --rm -p 8098:8080 -e INTERNAL_TOKEN=dev-internal-token esdras-separator
-# ytdl/.dev.vars: DEV_SEPARATOR_URL=http://localhost:8098  — e rode o wrangler dev sem --var SEPARATOR:mock
+python3.12 -m venv .sepenv
+.sepenv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 torchaudio==2.5.1
+.sepenv/bin/pip install demucs==4.0.1 lameenc==1.8.1 "numpy<2"
+PORT=8098 INTERNAL_TOKEN=dev-internal-token .sepenv/bin/python separator/separator.py
 ```
 
-`api/.dev.vars` e `ytdl/.dev.vars` (não versionados):
-
-```
-# api/.dev.vars
-JWT_SECRET=dev-jwt-secret-change-me
-SIGNING_SECRET=dev-signing-secret-change-me
-INTERNAL_TOKEN=dev-internal-token
-REPLICATE_API_TOKEN=
-# ytdl/.dev.vars
-INTERNAL_TOKEN=dev-internal-token
-DEV_CONTAINER_URL=http://localhost:8090
-```
+Os segredos da API (`JWT_SECRET`, `SIGNING_SECRET`) são gerados na primeira partida e ficam em `DATA_DIR/secrets.json`; definir as variáveis de ambiente tem prioridade.
 
 ```bash
 # 3) app no Expo Go
@@ -86,24 +92,36 @@ cd desktop && npm install
 EXPO_PUBLIC_API_URL=http://localhost:8787 npm run dev
 ```
 
-Gerar o `.dmg`: `EXPO_PUBLIC_API_URL=https://esdras-api.<sub>.workers.dev npm run dist:mac` (saída em `desktop/dist/`).
+Gerar o `.dmg`: `EXPO_PUBLIC_API_URL=https://api-o45p.qhost.dev npm run dist:mac` (saída em `desktop/dist/`).
 
 Se o `npm install` do Electron falhar ao extrair o binário (visto com Node 26), use Node 22 LTS.
 
-## Deploy na Cloudflare
+## Deploy no qhost
 
-Requer plano **Workers Paid** (Containers) e **Docker** rodando para construir as imagens dos Containers.
+Projeto `esdras`, três serviços do tipo GitHub apontando para este repositório, cada um com o seu `Dockerfile`:
 
-```bash
-./scripts/deploy-cloudflare.sh
-```
+| Serviço | Pasta (`rootDir`) | Porta | Extras |
+|---|---|---|---|
+| `api` | `api` | 8080 | volume em `/data`, domínio público, healthcheck `/health`, **1 réplica** (SQLite e arquivos locais) |
+| `media` | `media` | 8080 | só rede privada |
+| `separator` | `separator` | 8080 | só rede privada |
 
-O script cria R2/D1/Queue, aplica as migrações, gera os segredos (`JWT_SECRET`, `SIGNING_SECRET`, `INTERNAL_TOKEN`) e publica os dois Workers e os dois Containers. Depois:
+Cada serviço só é reconstruído quando a sua pasta muda (`watchPatterns`). Variáveis:
 
-1. Defina `PUBLIC_BASE_URL` em `api/wrangler.jsonc` com a URL do `esdras-api` e rode `npx wrangler deploy` em `api/` (os Containers baixam o áudio por essa URL).
-2. Configure `EXPO_PUBLIC_API_URL` no app (`app/.env`) e no build do Mac.
+| Onde | Variável | Valor |
+|---|---|---|
+| compartilhada | `INTERNAL_TOKEN` | segredo aleatório; os três serviços usam `${{shared.INTERNAL_TOKEN}}` |
+| `api` | `MEDIA_URL` / `SEPARATOR_URL` | `http://media.qhost.internal:8080` / `http://separator.qhost.internal:8080` |
+| `api` | `INTERNAL_BASE_URL` | `http://api.qhost.internal:8080` (por onde `media` e `separator` buscam os áudios) |
+| `api` | `PUBLIC_BASE_URL` | o endereço público da API |
+| `api` | `FIREBASE_API_KEY` | chave Web do projeto Firebase |
+| `api` | `DATA_DIR` | `/data` |
 
-Se o YouTube bloquear o IP do Container ("Sign in to confirm you're not a bot"), configure `YTDLP_COOKIES` (arquivo de cookies no formato Netscape, em texto ou base64) e/ou `YTDLP_PROXY` no `esdras-ytdl`.
+Ajustes opcionais — `api`: `MAX_UPLOAD_MB` (60), `MAX_DURATION_SEC` (1200), `DOWNLOAD_CONCURRENCY`/`SEPARATE_CONCURRENCY`/`RENDER_CONCURRENCY` (1), `RENDER_TTL_DAYS` (30). `separator`: `SEP_THREADS`, `IDLE_EXIT_SEC` (120), `MP3_BITRATE` (256). `media`: `MAX_PARALLEL_FFMPEG`, `DOWNLOAD_GAP_SEC` (4), `POT_IDLE_SEC` (300), `YTDLP_AUTO_UPDATE` (1: procura uma versão nova do `yt-dlp` uma vez por dia e se reinicia quando está ocioso).
+
+Se o YouTube bloquear o IP do servidor ("Sign in to confirm you're not a bot"), configure `YTDLP_COOKIES` (arquivo de cookies no formato Netscape, em texto ou base64) e/ou `YTDLP_PROXY` no serviço `media`.
+
+Backup: tudo o que importa está no volume `/data` do `api` (`esdras.db`, `files/`, `secrets.json`).
 
 ## Releases do Mac
 
@@ -151,11 +169,11 @@ EXPO_PUBLIC_API_URL=https://... npx eas-cli@latest update --branch production --
 | POST/GET | `/v1/songs/{id}/mix[/{param}]` | exportar mix (tom, andamento, volumes) |
 | POST | `/v1/youtube/resolve` | `{url}` → música ou playlist |
 | POST | `/v1/youtube/import` | `{items}` → cria músicas e enfileira downloads |
-| GET | `/v1/files/{key}` | download por URL assinada |
-| POST | `/v1/webhooks/replicate` | webhook do Replicate (assinado) |
-| POST | `/v1/internal/*` | callbacks do esdras-ytdl (token interno) |
+| POST | `/v1/songs/retry-failed` | tentar de novo todas as que falharam |
+| GET | `/v1/files/{key}` | download por URL assinada (aceita `Range`) |
+| GET | `/v1/internal/stats` | filas, disco e carga do servidor (`X-Internal-Token`) |
 
-Testes: `cd api && go test ./internal/...` · `cd app && npx tsc --noEmit && npx expo lint` · `cd ytdl && npx tsc --noEmit`.
+Testes: `cd api && go test ./...` · `cd app && npx tsc --noEmit && npx expo lint`.
 
 ## Aviso legal
 

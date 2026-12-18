@@ -67,7 +67,7 @@
     },
     "description": "Separe voz, violão, bateria, baixo e teclado de qualquer música, mude o tom e o andamento.",
     "extra": {
-      "apiUrl": "https://esdras-api.inside-tech.workers.dev",
+      "apiUrl": "https://api-o45p.qhost.dev",
       "router": {
         "asyncRoutes": {
           "web": true

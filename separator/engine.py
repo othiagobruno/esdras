@@ -302,9 +302,17 @@ def separate(job, model, emit):
                 pass
     took = time.monotonic() - t0
     print(f"[motor] {jid}: {frames / samplerate:.0f}s de áudio em {took:.0f}s "
-          f"({frames / samplerate / max(took, 0.01):.2f}x tempo real, {THREADS} threads) "
+          f"({frames / samplerate / max(took, 0.01):.2f}x tempo real, {THREADS} threads, "
+          f"pico de memória {peak_memory_mb():.0f} MB) "
           f"tom={result['key'] or '?'} bpm={result['bpm'] or '?'}", file=sys.stderr, flush=True)
     return result
+
+
+def peak_memory_mb():
+    """Maior uso de memória deste processo até agora (o SO informa em KB no Linux e em bytes no macOS)."""
+    import resource
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / (1 << 20) if sys.platform == "darwin" else peak / 1024
 
 
 # ---------- tom e andamento (estimativas; o usuário pode corrigir no app) ----------

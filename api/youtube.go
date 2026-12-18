@@ -3,48 +3,82 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"regexp"
 	"strings"
-	"syscall/js"
 	"time"
-
-	"github.com/syumai/workers-go/cloudflare"
-	"github.com/syumai/workers-go/cloudflare/cron"
-	"github.com/syumai/workers-go/cloudflare/fetch"
 )
 
 var videoIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
-const maxImportItems = 100
+const (
+	maxImportItems   = 100
+	maxDownloadBytes = 300 << 20
+)
+
+var (
+	// leaderWait: de quanto em quanto tempo uma música espera outra cópia idêntica ficar pronta.
+	leaderWait = 20 * time.Second
+	// pausa geral dos downloads depois de uma falha temporária (ver pauseDownloads)
+	pauseYouTube = time.Minute
+	pauseOther   = 20 * time.Second
+)
 
 var errYTDLMissing = &apiError{Status: http.StatusServiceUnavailable, Code: "youtube_unavailable",
 	Message: "A importação do YouTube não está configurada no servidor."}
 
-// ytdlCall sends a JSON request to the esdras-ytdl service through its service binding.
-func ytdlCall(ctx context.Context, path string, body any) (*http.Response, error) {
-	cfg := loadConfig()
-	binding := cloudflare.GetBinding("YTDL")
-	if binding.IsUndefined() || binding.IsNull() || binding.Type() != js.TypeObject || cfg.InternalToken == "" {
+// ---------- serviço de mídia (yt-dlp + ffmpeg) ----------
+
+// mediaError é um erro devolvido pelo serviço de mídia.
+type mediaError struct {
+	Status    int    `json:"-"`
+	Message   string `json:"error"`
+	Reason    string `json:"reason"`
+	Retryable bool   `json:"retryable"`
+}
+
+func (e *mediaError) Error() string {
+	return fmt.Sprintf("mídia %d (%s): %s", e.Status, e.Reason, e.Message)
+}
+
+// mediaCall envia um pedido JSON ao serviço de mídia pela rede privada. Com resposta 200 devolve
+// a resposta aberta (o corpo é lido em fluxo por quem chamou); senão, um *mediaError.
+func (a *App) mediaCall(ctx context.Context, path string, body any) (*http.Response, error) {
+	if a.cfg.MediaURL == "" {
 		return nil, errYTDLMissing
 	}
 	b, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	req, err := fetch.NewRequest(ctx, http.MethodPost, "https://esdras-ytdl"+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.MediaURL+path, bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Internal-Token", cfg.InternalToken)
-	return fetch.NewClient(fetch.WithBinding(binding)).Do(req, nil)
+	if a.cfg.InternalToken != "" {
+		req.Header.Set("X-Internal-Token", a.cfg.InternalToken)
+	}
+	res, err := a.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode == http.StatusOK {
+		return res, nil
+	}
+	defer res.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	me := &mediaError{Retryable: res.StatusCode >= 500}
+	_ = json.Unmarshal(data, me)
+	me.Status = res.StatusCode
+	return nil, me
 }
 
 // POST /v1/youtube/resolve {url}
@@ -59,30 +93,35 @@ func (a *App) youtubeResolve(w http.ResponseWriter, r *http.Request) error {
 	if in.URL == "" {
 		return errBadRequest("cole um link do YouTube ou YouTube Music")
 	}
-	res, err := ytdlCall(r.Context(), "/resolve", map[string]string{"url": in.URL})
+	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
+	defer cancel()
+	res, err := a.mediaCall(ctx, "/resolve", map[string]string{"url": in.URL})
 	if err != nil {
-		return err
+		var ae *apiError
+		if errors.As(err, &ae) {
+			return ae
+		}
+		var me *mediaError
+		if errors.As(err, &me) {
+			msg, status := me.Message, http.StatusBadGateway
+			if msg == "" {
+				msg = "não foi possível ler este link"
+			}
+			// só erros "do link" passam adiante; o resto é problema nosso (e um 401 deslogaria o app)
+			switch me.Status {
+			case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
+				status = me.Status
+			}
+			return &apiError{Status: status, Code: "youtube_error", Message: msg}
+		}
+		log.Printf("resolver link: %v", err)
+		return &apiError{Status: http.StatusBadGateway, Code: "youtube_error", Message: "Serviço do YouTube indisponível. Tente novamente."}
 	}
 	defer res.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
-	if res.StatusCode != http.StatusOK {
-		var e struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(data, &e)
-		if e.Error == "" {
-			e.Error = "não foi possível ler este link"
-		}
-		status := res.StatusCode
-		if status >= 500 {
-			status = http.StatusBadGateway
-		}
-		return &apiError{Status: status, Code: "youtube_error", Message: e.Error}
-	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, err = w.Write(data)
-	return err
+	_, _ = io.Copy(w, io.LimitReader(res.Body, 4<<20))
+	return nil
 }
 
 type importItem struct {
@@ -94,7 +133,6 @@ type importItem struct {
 
 // POST /v1/youtube/import {items: [...]}
 func (a *App) youtubeImport(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
 	u := currentUser(r)
 	var in struct {
 		Items []importItem `json:"items"`
@@ -108,6 +146,9 @@ func (a *App) youtubeImport(w http.ResponseWriter, r *http.Request) error {
 	if len(in.Items) > maxImportItems {
 		return errBadRequest(fmt.Sprintf("importe no máximo %d músicas por vez", maxImportItems))
 	}
+	if a.cfg.MediaURL == "" {
+		return errYTDLMissing
+	}
 	existing, err := a.store.SongsByUser(r.Context(), u.ID)
 	if err != nil {
 		return err
@@ -120,8 +161,9 @@ func (a *App) youtubeImport(w http.ResponseWriter, r *http.Request) error {
 	}
 	created := []*Song{}
 	skipped := 0
+	now := nowMs()
 	for _, it := range in.Items {
-		if !videoIDRe.MatchString(it.ID) || have[it.ID] || it.DurationSec > 20*60 {
+		if !videoIDRe.MatchString(it.ID) || have[it.ID] || it.DurationSec > int64(a.cfg.MaxDurationSec) {
 			skipped++
 			continue
 		}
@@ -130,12 +172,13 @@ func (a *App) youtubeImport(w http.ResponseWriter, r *http.Request) error {
 		if title == "" {
 			title = "Música do YouTube"
 		}
-		now := nowMs()
+		// +1 ms por item: a biblioteca mostra a playlist na ordem em que foi importada
+		stamp := now + int64(len(created))
 		s := &Song{
 			ID: newID(), UserID: u.ID, Title: title, Artist: truncate(strings.TrimSpace(it.Artist), 120),
 			Status: StatusDownloading, Source: "youtube", SourceID: it.ID,
 			Thumbnail:   "https://i.ytimg.com/vi/" + it.ID + "/hqdefault.jpg",
-			DurationSec: it.DurationSec, ContentType: "audio/mp4", Stems: []string{}, CreatedAt: now, UpdatedAt: now,
+			DurationSec: max(it.DurationSec, 0), ContentType: "audio/mp4", Stems: []string{}, CreatedAt: stamp, UpdatedAt: stamp,
 		}
 		if err := a.store.CreateSong(r.Context(), s); err != nil {
 			return err
@@ -147,120 +190,221 @@ func (a *App) youtubeImport(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	base := cfg.baseURL(requestScheme(r), r.Host)
+	base, qv := a.base(r), a.queueViewFor(r.Context(), created...)
 	out := make([]songJSON, 0, len(created))
 	for _, s := range created {
-		out = append(out, toSongJSON(s, base, cfg))
+		out = append(out, a.toSongJSON(s, base, qv))
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"songs": out, "skipped": skipped})
 	return nil
 }
 
-// enqueueYouTube asks the ytdl service to download the songs' audio.
+// enqueueYouTube põe as músicas na fila de download — ou, se o mesmo vídeo já foi separado antes
+// (por qualquer usuário), entrega as faixas na hora, sem baixar nem separar de novo.
 func (a *App) enqueueYouTube(ctx context.Context, songs []*Song) error {
-	jobs := make([]map[string]string, 0, len(songs))
-	for _, s := range songs {
-		jobs = append(jobs, map[string]string{"songId": s.ID, "videoId": s.SourceID})
-	}
-	res, err := ytdlCall(ctx, "/enqueue", map[string]any{"jobs": jobs})
-	if err == nil {
-		defer res.Body.Close()
-		if res.StatusCode >= 300 {
-			body, _ := io.ReadAll(res.Body)
-			err = fmt.Errorf("ytdl enqueue: %d %s", res.StatusCode, body)
-		}
-	}
-	if err != nil {
-		for _, s := range songs {
-			s.Status = StatusFailed
-			s.Error = "Não foi possível iniciar o download do YouTube."
-			s.Detail = ""
-			_ = a.store.SaveSong(ctx, s)
-		}
-		var ae *apiError
-		if errors.As(err, &ae) {
-			return ae
-		}
-		log.Printf("enqueue: %v", err)
-		return &apiError{Status: http.StatusBadGateway, Code: "youtube_error", Message: "Serviço do YouTube indisponível. Tente novamente."}
+	if a.cfg.MediaURL == "" {
+		return errYTDLMissing
 	}
 	for _, s := range songs {
-		if s.Status == StatusDownloading && s.Error == "" && s.Detail == "" {
-			continue // acabou de ser criada assim: não precisa gravar de novo
+		if ok, err := a.tryClone(ctx, s); err != nil {
+			log.Printf("reaproveitar %s: %v", s.ID, err)
+		} else if ok {
+			continue
 		}
+		fresh := s.Status == StatusDownloading && s.Error == "" && s.Detail == "" && s.Progress == 0
 		s.Status = StatusDownloading
 		s.Error = ""
 		s.Detail = ""
 		s.Progress = 0
-		_ = a.store.SaveSong(ctx, s)
+		s.Stems = []string{}
+		if !fresh { // acabou de ser criada assim: não precisa gravar de novo
+			if err := a.store.SaveSong(ctx, s); err != nil {
+				return err
+			}
+		}
+		if err := a.queue.Enqueue(ctx, kindDownload, s.ID, s.UserID, "{}", 0); err != nil {
+			s.Status = StatusFailed
+			s.Error = "Não foi possível iniciar o download do YouTube."
+			_ = a.store.SaveSong(ctx, s)
+			return err
+		}
 	}
 	return nil
 }
 
-// POST /v1/internal/import-result — called by esdras-ytdl after a download.
-func (a *App) importResult(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
-	tok := r.Header.Get("X-Internal-Token")
-	if cfg.InternalToken == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(cfg.InternalToken)) != 1 {
-		return errUnauthorized("token interno inválido")
+// ---------- trabalho de download ----------
+
+// Espera entre as tentativas de um mesmo download (com ±15% de variação).
+var downloadBackoff = []time.Duration{45 * time.Second, 2 * time.Minute, 4 * time.Minute, 7 * time.Minute, 12 * time.Minute, 17 * time.Minute}
+
+func jitter(d time.Duration) time.Duration {
+	return time.Duration(float64(d) * (0.85 + 0.3*rand.Float64()))
+}
+
+// youtubeAsked diz se o motivo do erro é o YouTube segurando o servidor (e não uma falha nossa).
+func youtubeAsked(reason string) bool {
+	switch reason {
+	case "rate_limited", "bot", "forbidden", "formats":
+		return true
 	}
-	var in struct {
-		SongID      string `json:"songId"`
-		OK          bool   `json:"ok"`
-		Error       string `json:"error"`
-		Key         string `json:"key"`
-		Ext         string `json:"ext"`
-		ContentType string `json:"contentType"`
-		SizeBytes   int64  `json:"sizeBytes"`
-		// nova tentativa agendada (erro temporário, ex.: limite do YouTube)
-		Retrying    bool   `json:"retrying"`
-		Attempt     int64  `json:"attempt"`
-		MaxAttempts int64  `json:"maxAttempts"`
-		RetryInSec  int64  `json:"retryInSec"`
-		Reason      string `json:"reason"`
+	return false
+}
+
+// pauseDownloads segura TODA a fila de downloads por um tempo depois de uma falha temporária.
+// Insistir logo em seguida com a próxima música só piora o bloqueio do YouTube; a pausa cresce
+// enquanto as falhas se repetem e zera no primeiro download que dá certo.
+func (a *App) pauseDownloads(reason string) time.Duration {
+	streak := a.dlStreak.Add(1)
+	var d time.Duration
+	if youtubeAsked(reason) {
+		d = min(pauseYouTube<<min(streak-1, 4), 10*pauseYouTube)
+	} else {
+		d = min(pauseOther*time.Duration(streak), 6*pauseOther)
 	}
-	if err := readJSON(r, &in); err != nil {
-		return err
+	d = jitter(d)
+	if until := time.Now().Add(d).UnixMilli(); until > a.dlPause.Load() {
+		a.dlPause.Store(until)
 	}
-	s, err := a.store.SongByID(r.Context(), in.SongID)
+	return d
+}
+
+// downloadPause devolve quanto falta para a fila de downloads voltar (0 = liberada).
+func (a *App) downloadPause() time.Duration {
+	if left := a.dlPause.Load() - nowMs(); left > 0 {
+		return time.Duration(left) * time.Millisecond
+	}
+	return 0
+}
+
+func (a *App) runDownload(ctx context.Context, j *Job) outcome {
+	s, err := a.store.SongByID(ctx, j.Ref)
 	if err != nil {
-		return err
+		return retryIn(15*time.Second, j.Attempts)
 	}
 	if s == nil || s.Status != StatusDownloading {
-		writeJSON(w, http.StatusOK, map[string]any{"ignored": true})
-		return nil
+		return done
 	}
-	if in.Retrying {
-		// continua "baixando"; só explica a espera (e renova o updated_at para o cron não desistir)
-		s.Detail = retryDetail(in.Reason, in.Attempt, in.MaxAttempts, in.RetryInSec)
-		if err := a.store.SaveSong(r.Context(), s); err != nil {
-			return err
+	if ok, err := a.tryClone(ctx, s); err != nil {
+		log.Printf("reaproveitar %s: %v", s.ID, err)
+	} else if ok {
+		return done
+	}
+	// outra cópia do mesmo vídeo já está a caminho: espera e reaproveita, sem contar tentativa
+	if busy, _ := a.store.SameAudioAhead(ctx, s, kindDownload); busy {
+		return retryIn(leaderWait, j.Attempts)
+	}
+	// a outra cópia pode ter ficado pronta entre as duas consultas acima: confere de novo
+	if ok, _ := a.tryClone(ctx, s); ok {
+		return done
+	}
+	if left := a.downloadPause(); left > 0 {
+		return retryIn(left+time.Duration(rand.IntN(1500))*time.Millisecond, j.Attempts)
+	}
+	if s.Detail != "" {
+		_ = a.store.SetSongDetail(ctx, s.ID, StatusDownloading, "")
+	}
+
+	dctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	res, err := a.mediaCall(dctx, "/download", map[string]string{"id": s.SourceID})
+	if err != nil {
+		return a.downloadFailed(ctx, s, j, err)
+	}
+	defer res.Body.Close()
+	ext := strings.ToLower(res.Header.Get("X-Ext"))
+	ctype, ok := allowedExt["."+ext]
+	if !ok {
+		return a.downloadFailed(ctx, s, j, &mediaError{Status: 422, Message: "O YouTube entregou um formato de áudio que não conseguimos abrir.", Reason: "format"})
+	}
+	key := "originals/" + s.ID + "." + ext
+	size, hash, err := a.files.Put(key, res.Body, maxDownloadBytes)
+	if errors.Is(err, errTooLarge) {
+		return a.downloadFailed(ctx, s, j, &mediaError{Status: 422, Message: "O áudio deste vídeo é grande demais.", Reason: "too_large"})
+	}
+	if err == nil && size < 16<<10 {
+		a.files.Delete(key)
+		err = errors.New("áudio incompleto")
+	}
+	if err != nil {
+		return a.downloadFailed(ctx, s, j, err)
+	}
+	a.dlStreak.Store(0)
+
+	// a música pode ter sido apagada enquanto baixava
+	cur, err := a.store.SongByID(ctx, s.ID)
+	if err != nil || cur == nil || cur.Status != StatusDownloading {
+		a.files.Delete(key)
+		return done
+	}
+	cur.OriginalKey = key
+	cur.ContentType = ctype
+	cur.SizeBytes = size
+	cur.ContentHash = hash
+	cur.OriginalName = truncate(cur.Title, 100) + "." + ext
+	cur.Detail = ""
+	if cur.DurationSec == 0 {
+		var meta struct {
+			DurationSec int64 `json:"durationSec"`
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return nil
-	}
-	s.Detail = ""
-	if !in.OK || !strings.HasPrefix(in.Key, "originals/"+s.ID+".") {
-		s.Status = StatusFailed
-		s.Error = truncate(in.Error, 300)
-		if s.Error == "" {
-			s.Error = "Falha ao baixar do YouTube."
+		if raw, err := base64.StdEncoding.DecodeString(res.Header.Get("X-Meta")); err == nil {
+			_ = json.Unmarshal(raw, &meta)
 		}
-		if err := a.store.SaveSong(r.Context(), s); err != nil {
-			return err
+		cur.DurationSec = max(meta.DurationSec, 0)
+	}
+	if err := a.startSeparation(ctx, cur); err != nil {
+		log.Printf("iniciar separação %s: %v", cur.ID, err)
+	}
+	return done
+}
+
+// downloadFailed decide entre desistir (erro definitivo ou tentativas esgotadas) e tentar de novo
+// mais tarde, explicando a espera para quem está olhando o app.
+func (a *App) downloadFailed(ctx context.Context, s *Song, j *Job, err error) outcome {
+	if ctx.Err() != nil {
+		return done // o servidor está parando: o trabalho volta à fila na próxima partida
+	}
+	reason, msg, permanent := "network", "", false
+	var me *mediaError
+	var ae *apiError
+	switch {
+	case errors.As(err, &me):
+		reason, msg = me.Reason, me.Message
+		permanent = !me.Retryable || me.Status == http.StatusUnprocessableEntity || me.Status == http.StatusBadRequest
+	case errors.As(err, &ae):
+		msg, permanent = ae.Message, true
+	}
+	attempt := j.Attempts + 1
+	log.Printf("download %s (%s) falhou na tentativa %d: %v", s.ID, s.SourceID, attempt, err)
+	if permanent || attempt >= a.cfg.DownloadMaxAttempts {
+		if !permanent {
+			msg = "O YouTube não liberou o download depois de várias tentativas. Tente de novo mais tarde."
+			a.pauseDownloads(reason)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return nil
+		a.failSong(ctx, s, msg, "Falha ao baixar do YouTube.")
+		return done
 	}
-	s.OriginalKey = in.Key
-	s.ContentType = in.ContentType
-	s.SizeBytes = in.SizeBytes
-	s.OriginalName = truncate(s.Title, 100) + "." + in.Ext
-	if err := a.startSeparation(r.Context(), s, cfg.baseURL(requestScheme(r), r.Host)); err != nil {
-		log.Printf("import start %s: %v", s.ID, err)
+	a.pauseDownloads(reason)
+	delay := jitter(downloadBackoff[min(j.Attempts, len(downloadBackoff)-1)])
+	detail := retryDetail(reason, int64(attempt+1), int64(a.cfg.DownloadMaxAttempts), int64(delay/time.Second))
+	_ = a.store.SetSongDetail(ctx, s.ID, StatusDownloading, detail)
+	return retryIn(delay, attempt)
+}
+
+// failSong marca a música como falha, com a mensagem mostrada no app.
+func (a *App) failSong(ctx context.Context, s *Song, msg, fallback string) {
+	if msg == "" {
+		msg = fallback
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	return nil
+	cur, err := a.store.SongByID(ctx, s.ID)
+	if err != nil || cur == nil {
+		return
+	}
+	cur.Status = StatusFailed
+	cur.Error = truncate(msg, 300)
+	cur.Detail = ""
+	if err := a.store.SaveSong(ctx, cur); err != nil {
+		log.Printf("gravar falha de %s: %v", s.ID, err)
+	}
 }
 
 // retryDetail monta a explicação mostrada enquanto o download espera uma nova tentativa.
@@ -273,156 +417,11 @@ func retryDetail(reason string, attempt, max, inSec int64) string {
 		wait = fmt.Sprintf("%d s", inSec)
 	}
 	cause := "O download falhou por um instante."
-	switch reason {
-	case "rate_limited", "bot", "forbidden", "formats":
+	if youtubeAsked(reason) {
 		cause = "O YouTube pediu uma pausa."
 	}
 	if attempt > 0 && max > 0 {
 		return fmt.Sprintf("%s Nova tentativa (%d de %d) em %s.", cause, attempt, max, wait)
 	}
 	return cause + " Nova tentativa em " + wait + "."
-}
-
-// Limites do vigia (cron). Downloads e separações mandam notícias com frequência
-// (novas tentativas, posição na fila, progresso); o vigia só age quando elas param.
-const (
-	downloadStale   = 2 * time.Hour    // nenhuma notícia do download
-	separationStale = 25 * time.Minute // nenhuma notícia da separação no Container
-	maxRestarts     = 2                // reinícios automáticos da separação
-)
-
-// cronTask advances pending songs even if nobody is polling, and expires stuck jobs.
-func (a *App) cronTask(ctx context.Context) error {
-	if _, err := cron.NewEvent(ctx); err != nil {
-		return err
-	}
-	cfg := loadConfig()
-	songs, err := a.store.PendingSongs(ctx, 40)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UnixMilli()
-	ms := func(d time.Duration) int64 { return int64(d / time.Millisecond) }
-	for _, s := range songs {
-		age := now - s.UpdatedAt
-		switch s.Status {
-		case StatusDownloading:
-			if age > ms(downloadStale) {
-				s.Status = StatusFailed
-				s.Detail = ""
-				s.Error = "O download do YouTube não andou. Toque em tentar de novo."
-				_ = a.store.SaveSong(ctx, s)
-			}
-		case StatusProcessing, StatusFinalizing:
-			if s.PredictionID == "container" {
-				if age <= ms(separationStale) {
-					continue
-				}
-				if s.Restarts < maxRestarts && cfg.PublicBaseURL != "" {
-					// a fila perdeu a música (ou o separador sumiu): manda de novo
-					s.Restarts++
-					log.Printf("cron: separação de %s sem notícias há %d min, reiniciando (%d)", s.ID, age/60000, s.Restarts)
-					if err := a.enqueueSeparations(ctx, []*Song{s}, cfg.PublicBaseURL); err != nil {
-						log.Printf("cron restart %s: %v", s.ID, err)
-					}
-					continue
-				}
-				s.Status = StatusFailed
-				s.Detail = ""
-				s.Error = "A separação parou de responder. Toque em tentar de novo."
-				_ = a.store.SaveSong(ctx, s)
-				continue
-			}
-			if age > ms(3*time.Hour) {
-				s.Status = StatusFailed
-				s.Error = "A separação demorou demais. Tente novamente."
-				_ = a.store.SaveSong(ctx, s)
-				continue
-			}
-			if err := a.syncSong(ctx, s, nil); err != nil {
-				log.Printf("cron sync %s: %v", s.ID, err)
-			}
-		}
-	}
-	return nil
-}
-
-// POST /v1/internal/separation-result — progresso e resultado da separação no Container.
-func (a *App) separationResult(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
-	tok := r.Header.Get("X-Internal-Token")
-	if cfg.InternalToken == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(cfg.InternalToken)) != 1 {
-		return errUnauthorized("token interno inválido")
-	}
-	var in struct {
-		SongID   string `json:"songId"`
-		OK       bool   `json:"ok"`
-		Done     bool   `json:"done"`
-		Progress int64  `json:"progress"`
-		State    string `json:"state"`    // queued | running (enquanto não termina)
-		Position int64  `json:"position"` // músicas na frente na fila do separador
-		Error    string `json:"error"`
-		Outputs  []struct {
-			Name string `json:"name"`
-			Key  string `json:"key"`
-		} `json:"outputs"`
-	}
-	if err := readJSON(r, &in); err != nil {
-		return err
-	}
-	s, err := a.store.SongByID(r.Context(), in.SongID)
-	if err != nil {
-		return err
-	}
-	if s == nil || s.PredictionID != "container" || (s.Status != StatusProcessing && s.Status != StatusFinalizing) {
-		writeJSON(w, http.StatusOK, map[string]any{"ignored": true})
-		return nil
-	}
-	switch {
-	case !in.OK:
-		s.Status = StatusFailed
-		s.Detail = ""
-		s.Error = truncate(in.Error, 300)
-		if s.Error == "" {
-			s.Error = "A separação falhou."
-		}
-	case !in.Done:
-		// também serve de "sinal de vida" para o vigia do cron (SaveSong renova o updated_at)
-		if in.Progress > s.Progress && in.Progress < 100 {
-			s.Progress = in.Progress
-		}
-		switch {
-		case in.State == "queued" && in.Position == 1:
-			s.Detail = "Na fila do separador: 1 música na frente"
-		case in.State == "queued" && in.Position > 1:
-			s.Detail = fmt.Sprintf("Na fila do separador: %d músicas na frente", in.Position)
-		case in.State == "queued":
-			s.Detail = "Na fila do separador"
-		default:
-			s.Detail = ""
-		}
-	default:
-		stems := []string{}
-		for _, o := range in.Outputs {
-			if o.Key == stemKey(s.ID, o.Name) {
-				stems = append(stems, o.Name)
-			}
-		}
-		if len(stems) == 0 {
-			s.Status = StatusFailed
-			s.Error = "Nenhuma faixa foi gerada."
-		} else {
-			s.Stems = stems
-			s.Status = StatusSucceeded
-			s.Progress = 100
-			s.Error = ""
-			s.Detail = ""
-			s.Restarts = 0
-		}
-	}
-	if err := a.store.SaveSong(r.Context(), s); err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	return nil
 }

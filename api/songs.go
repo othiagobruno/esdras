@@ -1,34 +1,29 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/esdras/esdras-api/internal/core"
-	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/syumai/workers-go/cloudflare"
-	"github.com/syumai/workers-go/cloudflare/fetch"
-	"github.com/syumai/workers-go/cloudflare/r2"
+	"github.com/esdras/esdras-api/internal/core"
 )
 
-// stemOrder is the display order of stems produced by htdemucs_6s.
+// stemOrder é a ordem de exibição das faixas produzidas pelo htdemucs_6s.
 var stemOrder = []string{"vocals", "guitar", "drums", "bass", "piano", "other"}
 
 const fileURLTTL = 12 * time.Hour
 
 // maxRetryBatch limita quantas músicas com falha voltam para a fila num só pedido.
 const maxRetryBatch = 150
-
-func bucket() (*r2.Bucket, error) { return r2.NewBucket("BUCKET") }
 
 func stemKey(songID, stem string) string { return "stems/" + songID + "/" + stem + ".mp3" }
 
@@ -61,27 +56,69 @@ type songJSON struct {
 	UpdatedAt    int64      `json:"updatedAt"`
 }
 
-func toSongJSON(s *Song, base string, cfg Config) songJSON {
-	status := s.Status
-	if status == StatusFinalizing {
-		status = StatusProcessing
+// queueView é a posição de cada música nas filas (quantas estão na frente).
+type queueView struct{ separate, download map[string]int }
+
+// queueViewFor consulta as filas só quando alguma das músicas está esperando.
+func (a *App) queueViewFor(ctx context.Context, songs ...*Song) queueView {
+	var qv queueView
+	for _, s := range songs {
+		if s.Status == StatusProcessing && qv.separate == nil {
+			qv.separate, _ = a.store.QueuePositions(ctx, kindSeparate)
+		}
+		if s.Status == StatusDownloading && qv.download == nil {
+			qv.download, _ = a.store.QueuePositions(ctx, kindDownload)
+		}
 	}
+	return qv
+}
+
+func ahead(prefix string, n int) string {
+	if n == 1 {
+		return prefix + ": 1 música na frente"
+	}
+	return fmt.Sprintf("%s: %d músicas na frente", prefix, n)
+}
+
+func waitText(d time.Duration) string {
+	if d >= 90*time.Second {
+		return fmt.Sprintf("%d min", int((d+30*time.Second)/time.Minute))
+	}
+	return fmt.Sprintf("%d s", max(1, int(d/time.Second)))
+}
+
+func (a *App) toSongJSON(s *Song, base string, qv queueView) songJSON {
 	out := songJSON{
-		ID: s.ID, Title: s.Title, Artist: s.Artist, Status: status, Progress: s.Progress, Error: s.Error, Detail: s.Detail,
+		ID: s.ID, Title: s.Title, Artist: s.Artist, Status: s.Status, Progress: s.Progress, Error: s.Error, Detail: s.Detail,
 		OriginalName: s.OriginalName, SizeBytes: s.SizeBytes, BPM: s.BPM, Key: s.MusicalKey,
 		Source: s.Source, SourceID: s.SourceID, Thumbnail: s.Thumbnail, DurationSec: s.DurationSec,
 		Stems: []stemJSON{}, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
 	}
-	if s.OriginalKey != "" {
-		out.OriginalURL = core.SignedFileURL(base, cfg.SigningSecret, s.OriginalKey, fileURLTTL)
-	}
-	if s.Status == StatusSucceeded {
-		for _, name := range s.Stems {
-			out.Stems = append(out.Stems, stemJSON{Name: name, URL: core.SignedFileURL(base, cfg.SigningSecret, stemKey(s.ID, name), fileURLTTL)})
+	switch s.Status {
+	case StatusProcessing:
+		if n := qv.separate[s.ID]; n > 0 {
+			out.Detail = ahead("Na fila do separador", n)
 		}
+	case StatusDownloading:
+		switch left := a.downloadPause(); {
+		case out.Detail != "":
+		case left > 0:
+			out.Detail = "O YouTube pediu uma pausa. Os downloads voltam em " + waitText(left) + "."
+		case qv.download[s.ID] > 0:
+			out.Detail = ahead("Na fila de download", qv.download[s.ID])
+		}
+	case StatusSucceeded:
+		for _, name := range s.Stems {
+			out.Stems = append(out.Stems, stemJSON{Name: name, URL: core.SignedFileURL(base, a.cfg.SigningSecret, stemKey(s.ID, name), fileURLTTL)})
+		}
+	}
+	if s.OriginalKey != "" {
+		out.OriginalURL = core.SignedFileURL(base, a.cfg.SigningSecret, s.OriginalKey, fileURLTTL)
 	}
 	return out
 }
+
+func (a *App) base(r *http.Request) string { return a.cfg.baseURL(requestScheme(r), r.Host) }
 
 func (a *App) ownedSong(r *http.Request) (*Song, error) {
 	s, err := a.store.SongByID(r.Context(), r.PathValue("id"))
@@ -97,33 +134,25 @@ func (a *App) ownedSong(r *http.Request) (*Song, error) {
 // ---------- handlers ----------
 
 func (a *App) listSongs(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
-	base := cfg.baseURL(requestScheme(r), r.Host)
 	songs, err := a.store.SongsByUser(r.Context(), currentUser(r).ID)
 	if err != nil {
 		return err
 	}
+	base, qv := a.base(r), a.queueViewFor(r.Context(), songs...)
 	out := make([]songJSON, 0, len(songs))
 	for _, s := range songs {
-		out = append(out, toSongJSON(s, base, cfg))
+		out = append(out, a.toSongJSON(s, base, qv))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"songs": out})
 	return nil
 }
 
 func (a *App) getSong(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
-	base := cfg.baseURL(requestScheme(r), r.Host)
 	s, err := a.ownedSong(r)
 	if err != nil {
 		return err
 	}
-	if s.Status == StatusProcessing || s.Status == StatusFinalizing {
-		if err := a.syncSong(r.Context(), s, nil); err != nil {
-			log.Printf("sync %s: %v", s.ID, err)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"song": toSongJSON(s, base, cfg)})
+	writeJSON(w, http.StatusOK, map[string]any{"song": a.toSongJSON(s, a.base(r), a.queueViewFor(r.Context(), s))})
 	return nil
 }
 
@@ -147,10 +176,11 @@ func truncate(s string, n int) string {
 	return string([]rune(s)[:n])
 }
 
-// uploadSong receives the raw audio file in the request body.
+// uploadSong recebe o áudio bruto no corpo do pedido e grava direto no disco, em fluxo:
+// a memória usada não depende do tamanho do arquivo.
 // Headers: Content-Type, X-Filename, X-Title, X-Artist (URL-encoded).
 func (a *App) uploadSong(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
+	cfg := a.cfg
 	u := currentUser(r)
 	filename := truncate(headerText(r, "X-Filename"), 200)
 	if filename == "" {
@@ -162,17 +192,22 @@ func (a *App) uploadSong(w http.ResponseWriter, r *http.Request) error {
 		return errBadRequest("formato não suportado. Use MP3, WAV, M4A, AAC, FLAC, OGG ou MP4")
 	}
 	maxBytes := int64(cfg.MaxUploadMB) << 20
+	tooLarge := errBadRequest(fmt.Sprintf("arquivo muito grande (máximo %d MB)", cfg.MaxUploadMB))
 	if r.ContentLength > maxBytes {
-		return errBadRequest(fmt.Sprintf("arquivo muito grande (máximo %d MB)", cfg.MaxUploadMB))
+		return tooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	id := newID()
+	key := "originals/" + id + ext
+	size, hash, err := a.files.Put(key, r.Body, maxBytes)
+	if errors.Is(err, errTooLarge) {
+		return tooLarge
+	}
 	if err != nil {
+		log.Printf("upload %s: %v", id, err)
 		return errBadRequest("falha ao receber o arquivo")
 	}
-	if int64(len(data)) > maxBytes {
-		return errBadRequest(fmt.Sprintf("arquivo muito grande (máximo %d MB)", cfg.MaxUploadMB))
-	}
-	if len(data) < 1024 {
+	if size < 1024 {
+		a.files.Delete(key)
 		return errBadRequest("arquivo vazio ou inválido")
 	}
 
@@ -180,35 +215,24 @@ func (a *App) uploadSong(w http.ResponseWriter, r *http.Request) error {
 	if title == "" {
 		title = strings.TrimSuffix(filename, path.Ext(filename))
 	}
-	id := newID()
+	now := nowMs()
 	s := &Song{
 		ID: id, UserID: u.ID, Title: title, Artist: truncate(headerText(r, "X-Artist"), 120),
-		Status: StatusUploaded, Source: "upload", OriginalKey: "originals/" + id + ext, OriginalName: filename,
-		ContentType: ctype, SizeBytes: int64(len(data)), Stems: []string{}, CreatedAt: nowMs(), UpdatedAt: nowMs(),
+		Status: StatusUploaded, Source: "upload", OriginalKey: key, OriginalName: filename,
+		ContentType: ctype, SizeBytes: size, ContentHash: hash, Stems: []string{}, CreatedAt: now, UpdatedAt: now,
 	}
-	b, err := bucket()
-	if err != nil {
-		return err
-	}
-	if _, err := b.Put(s.OriginalKey, io.NopCloser(bytes.NewReader(data)), &r2.PutOptions{
-		HTTPMetadata: r2.HTTPMetadata{ContentType: ctype},
-	}); err != nil {
-		return err
-	}
-	data = nil
 	if err := a.store.CreateSong(r.Context(), s); err != nil {
+		a.files.Delete(key)
 		return err
 	}
-	base := cfg.baseURL(requestScheme(r), r.Host)
-	if err := a.startSeparation(r.Context(), s, base); err != nil {
-		log.Printf("start separation %s: %v", s.ID, err)
+	if err := a.startSeparation(r.Context(), s); err != nil {
+		log.Printf("iniciar separação %s: %v", s.ID, err)
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"song": toSongJSON(s, base, cfg)})
+	writeJSON(w, http.StatusCreated, map[string]any{"song": a.toSongJSON(s, a.base(r), a.queueViewFor(r.Context(), s))})
 	return nil
 }
 
 func (a *App) updateSong(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
 	s, err := a.ownedSong(r)
 	if err != nil {
 		return err
@@ -238,10 +262,10 @@ func (a *App) updateSong(w http.ResponseWriter, r *http.Request) error {
 	if in.Key != nil {
 		s.MusicalKey = truncate(strings.TrimSpace(*in.Key), 12)
 	}
-	if err := a.store.SaveSong(r.Context(), s); err != nil {
+	if err := a.store.SaveSongMeta(r.Context(), s); err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"song": toSongJSON(s, cfg.baseURL(requestScheme(r), r.Host), cfg)})
+	writeJSON(w, http.StatusOK, map[string]any{"song": a.toSongJSON(s, a.base(r), a.queueViewFor(r.Context(), s))})
 	return nil
 }
 
@@ -258,8 +282,22 @@ func (a *App) deleteSong(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// requeue recoloca uma música com falha no ponto certo: baixar de novo ou só separar.
+func (a *App) requeue(ctx context.Context, s *Song) error {
+	s.Restarts = 0
+	if s.OriginalKey != "" && a.files.Exists(s.OriginalKey) {
+		return a.startSeparation(ctx, s)
+	}
+	if s.Source == "youtube" && s.SourceID != "" {
+		s.OriginalKey = ""
+		return a.enqueueYouTube(ctx, []*Song{s})
+	}
+	s.Status = StatusFailed
+	s.Error = "O arquivo original não está mais no servidor. Envie a música de novo."
+	return a.store.SaveSong(ctx, s)
+}
+
 func (a *App) retrySong(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
 	s, err := a.ownedSong(r)
 	if err != nil {
 		return err
@@ -267,355 +305,165 @@ func (a *App) retrySong(w http.ResponseWriter, r *http.Request) error {
 	if s.Status != StatusFailed && s.Status != StatusUploaded {
 		return errConflict("esta música não está com falha")
 	}
-	base := cfg.baseURL(requestScheme(r), r.Host)
-	s.Restarts = 0
-	if s.OriginalKey == "" && s.Source == "youtube" {
-		// o download nunca terminou: coloca na fila de novo
-		if err := a.enqueueYouTube(r.Context(), []*Song{s}); err != nil {
-			return err
+	if err := a.requeue(r.Context(), s); err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) {
+			return ae
 		}
-	} else if err := a.startSeparation(r.Context(), s, base); err != nil {
-		log.Printf("retry %s: %v", s.ID, err)
+		log.Printf("tentar de novo %s: %v", s.ID, err)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"song": toSongJSON(s, base, cfg)})
+	writeJSON(w, http.StatusOK, map[string]any{"song": a.toSongJSON(s, a.base(r), a.queueViewFor(r.Context(), s))})
 	return nil
 }
 
 // POST /v1/songs/retry-failed — tenta de novo todas as músicas com falha do usuário.
-// Downloads vão juntos para a fila do YouTube; as já baixadas voltam para a fila do separador.
 func (a *App) retryFailedSongs(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
-	u := currentUser(r)
-	songs, err := a.store.SongsByUser(r.Context(), u.ID)
+	songs, err := a.store.SongsByUser(r.Context(), currentUser(r).ID)
 	if err != nil {
 		return err
 	}
-	base := cfg.baseURL(requestScheme(r), r.Host)
-	downloads, separations := []*Song{}, []*Song{}
-	for _, s := range songs {
-		if s.Status != StatusFailed || len(downloads)+len(separations) >= maxRetryBatch {
+	retried := 0
+	// da mais antiga para a mais nova, para a fila seguir a ordem da biblioteca
+	for i := len(songs) - 1; i >= 0 && retried < maxRetryBatch; i-- {
+		s := songs[i]
+		if s.Status != StatusFailed {
 			continue
 		}
-		s.Restarts = 0
-		if s.OriginalKey == "" && s.Source == "youtube" {
-			downloads = append(downloads, s)
-		} else if s.OriginalKey != "" {
-			separations = append(separations, s)
+		if err := a.requeue(r.Context(), s); err != nil {
+			log.Printf("retry-failed %s: %v", s.ID, err)
+			continue
+		}
+		if s.Status != StatusFailed {
+			retried++
 		}
 	}
-	if len(downloads) > 0 {
-		if err := a.enqueueYouTube(r.Context(), downloads); err != nil {
-			return err
-		}
-	}
-	if len(separations) > 0 {
-		if cfg.Separator == "container" {
-			if err := a.enqueueSeparations(r.Context(), separations, base); err != nil {
-				log.Printf("retry-failed: %v", err)
-			}
-		} else {
-			for _, s := range separations {
-				if err := a.startSeparation(r.Context(), s, base); err != nil {
-					log.Printf("retry-failed %s: %v", s.ID, err)
-				}
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"retried": len(downloads) + len(separations)})
+	writeJSON(w, http.StatusOK, map[string]any{"retried": retried})
 	return nil
 }
 
 func (a *App) removeSongFiles(ctx context.Context, s *Song) {
-	cfg := loadConfig()
+	_ = a.store.DeleteJobsOf(ctx, s.ID)
+	if s.Status == StatusProcessing {
+		a.cancelSeparation(s.ID)
+	}
 	a.removeRenders(ctx, s.ID)
-	if (s.Status == StatusProcessing) && cfg.Separator == "replicate" && s.PredictionID != "" && cfg.ReplicateToken != "" {
-		rep := &Replicate{token: cfg.ReplicateToken, model: cfg.ReplicateModel, version: cfg.ReplicateVersion}
-		_ = rep.Cancel(ctx, s.PredictionID)
-	}
-	b, err := bucket()
-	if err != nil {
-		return
-	}
 	if s.OriginalKey != "" {
-		_ = b.Delete(s.OriginalKey)
+		a.files.Delete(s.OriginalKey)
 	}
-	for _, name := range stemOrder {
-		_ = b.Delete(stemKey(s.ID, name))
-	}
+	a.files.DeleteTree("stems/" + s.ID)
+	a.files.DeleteTree("mixes/" + s.ID)
 }
 
-// ---------- separation pipeline ----------
+// ---------- separação ----------
 
-func isPublicBase(base string) bool {
-	return strings.HasPrefix(base, "https://") && !strings.Contains(base, "localhost") && !strings.Contains(base, "127.0.0.1")
-}
-
-// startSeparation kicks off the stem separation job for a song.
-func (a *App) startSeparation(ctx context.Context, s *Song, base string) error {
-	cfg := loadConfig()
+// startSeparation põe a música na fila do separador — ou, se o mesmo áudio já foi separado
+// antes (por qualquer usuário), reaproveita as faixas na hora, sem gastar CPU.
+func (a *App) startSeparation(ctx context.Context, s *Song) error {
+	if ok, err := a.tryClone(ctx, s); err != nil {
+		log.Printf("reaproveitar %s: %v", s.ID, err)
+	} else if ok {
+		return nil
+	}
+	s.Status = StatusProcessing
 	s.Error = ""
 	s.Detail = ""
 	s.Progress = 0
 	s.Stems = []string{}
-	switch cfg.Separator {
-	case "container":
-		// Demucs no Cloudflare Container (via esdras-ytdl); o resultado chega em /v1/internal/separation-result.
-		return a.enqueueSeparations(ctx, []*Song{s}, base)
-	case "mock":
-		// Somente para desenvolvimento local: não separa de verdade, copia o original para cada faixa.
-		s.PredictionID = "mock"
-		s.Status = StatusProcessing
-	default:
-		if cfg.ReplicateToken == "" {
-			s.Status = StatusFailed
-			s.Error = "Separação indisponível: REPLICATE_API_TOKEN não configurado no servidor."
-			return a.store.SaveSong(ctx, s)
-		}
-		rep := &Replicate{token: cfg.ReplicateToken, model: cfg.ReplicateModel, version: cfg.ReplicateVersion}
-		audioURL := core.SignedFileURL(base, cfg.SigningSecret, s.OriginalKey, 6*time.Hour)
-		webhook := ""
-		if isPublicBase(base) {
-			webhook = base + "/v1/webhooks/replicate?song=" + s.ID + "&sig=" + core.SignWebhook(cfg.SigningSecret, s.ID)
-		}
-		p, err := rep.CreatePrediction(ctx, audioURL, cfg.DemucsModel, webhook)
-		if err != nil {
-			s.Status = StatusFailed
-			s.Error = "Não foi possível iniciar a separação. Tente novamente."
-			_ = a.store.SaveSong(ctx, s)
-			return err
-		}
-		s.PredictionID = p.ID
-		s.Status = StatusProcessing
-	}
-	return a.store.SaveSong(ctx, s)
-}
-
-// enqueueSeparations põe várias músicas na fila do separador (Container) de uma vez só.
-func (a *App) enqueueSeparations(ctx context.Context, songs []*Song, base string) error {
-	cfg := loadConfig()
-	jobs := make([]any, 0, len(songs))
-	for _, s := range songs {
-		s.PredictionID = "container"
-		s.Status = StatusProcessing
-		s.Error = ""
-		s.Detail = "Na fila para separar"
-		s.Progress = 0
-		s.Stems = []string{}
-		if err := a.store.SaveSong(ctx, s); err != nil {
-			return err
-		}
-		jobs = append(jobs, map[string]any{
-			"type":   "separate",
-			"songId": s.ID,
-			// o separador pode esperar horas na fila numa playlist grande: o link precisa durar
-			"url": core.SignedFileURL(base, cfg.SigningSecret, s.OriginalKey, 12*time.Hour),
-		})
-	}
-	res, err := ytdlCall(ctx, "/enqueue", map[string]any{"jobs": jobs})
-	if err == nil {
-		defer res.Body.Close()
-		if res.StatusCode >= 300 {
-			b, _ := io.ReadAll(res.Body)
-			err = fmt.Errorf("enqueue separate: %d %s", res.StatusCode, b)
-		}
-	}
-	if err != nil {
-		for _, s := range songs {
-			s.Status = StatusFailed
-			s.Error = "Não foi possível iniciar a separação. Tente novamente."
-			s.Detail = ""
-			_ = a.store.SaveSong(ctx, s)
-		}
+	if err := a.store.SaveSong(ctx, s); err != nil {
 		return err
 	}
-	return nil
-}
-
-// syncSong updates a processing song from the separation provider.
-// If pred is nil it is fetched from the provider.
-func (a *App) syncSong(ctx context.Context, s *Song, pred *core.Prediction) error {
-	cfg := loadConfig()
-	if s.Status == StatusFinalizing && nowMs()-s.UpdatedAt < 3*60*1000 {
-		return nil // outro processo está copiando as faixas
-	}
-	if s.PredictionID == "container" {
-		return nil // progresso e resultado chegam por callback do esdras-ytdl
-	}
-	if s.PredictionID == "mock" {
-		if nowMs()-s.UpdatedAt < 4000 {
-			s.Progress = 50
-			return nil
-		}
-		return a.finalize(ctx, s, nil)
-	}
-	if pred == nil {
-		rep := &Replicate{token: cfg.ReplicateToken, model: cfg.ReplicateModel, version: cfg.ReplicateVersion}
-		p, err := rep.GetPrediction(ctx, s.PredictionID)
-		if err != nil {
-			return err
-		}
-		pred = p
-	}
-	switch pred.Status {
-	case "succeeded":
-		return a.finalize(ctx, s, pred.Outputs())
-	case "failed", "canceled":
+	if err := a.queue.Enqueue(ctx, kindSeparate, s.ID, s.UserID, "{}", 0); err != nil {
 		s.Status = StatusFailed
-		s.Error = "A separação falhou. Verifique se o arquivo é uma música válida e tente novamente."
-		if t := pred.ErrorText(); t != "" {
-			log.Printf("prediction %s failed: %s", pred.ID, t)
-		}
-		return a.store.SaveSong(ctx, s)
-	default:
-		if p := pred.Progress(); p > s.Progress && s.Status == StatusProcessing {
-			s.Progress = p
-			return a.store.SaveSong(ctx, s)
-		}
+		s.Error = "Não foi possível iniciar a separação. Tente novamente."
+		_ = a.store.SaveSong(ctx, s)
+		return err
 	}
 	return nil
 }
 
-// finalize copies stems into R2 and marks the song as succeeded.
-// outputs == nil means mock mode (copy the original file).
-func (a *App) finalize(ctx context.Context, s *Song, outputs map[string]string) error {
-	ok, err := a.store.ClaimFinalize(ctx, s.ID)
-	if err != nil || !ok {
-		return err
+// tryClone copia (por hard link) o original e as faixas de uma música idêntica já separada.
+func (a *App) tryClone(ctx context.Context, dst *Song) (bool, error) {
+	donor, err := a.store.FindDonor(ctx, dst)
+	if err != nil || donor == nil || len(donor.Stems) == 0 {
+		return false, err
 	}
-	s.Status = StatusFinalizing
-	b, err := bucket()
-	if err != nil {
-		return err
-	}
-	stems := []string{}
-	for _, name := range stemOrder {
-		var body io.ReadCloser
-		if outputs == nil {
-			obj, err := b.Get(s.OriginalKey)
-			if err != nil || obj == nil {
-				return a.failFinalize(ctx, s, fmt.Errorf("original ausente: %v", err))
-			}
-			body = io.NopCloser(obj.Body)
-		} else {
-			u, ok := outputs[name]
-			if !ok {
-				continue
-			}
-			req, err := fetch.NewRequest(ctx, http.MethodGet, u, nil)
-			if err != nil {
-				return a.failFinalize(ctx, s, err)
-			}
-			res, err := fetch.NewClient().Do(req, nil)
-			if err != nil {
-				return a.failFinalize(ctx, s, err)
-			}
-			if res.StatusCode != http.StatusOK {
-				res.Body.Close()
-				return a.failFinalize(ctx, s, fmt.Errorf("download %s: status %d", name, res.StatusCode))
-			}
-			body = res.Body
+	for _, name := range donor.Stems {
+		if !a.files.Exists(stemKey(donor.ID, name)) {
+			return false, nil
 		}
-		_, err := b.Put(stemKey(s.ID, name), body, &r2.PutOptions{HTTPMetadata: r2.HTTPMetadata{ContentType: "audio/mpeg"}})
-		body.Close()
-		if err != nil {
-			return a.failFinalize(ctx, s, err)
+	}
+	linkedOriginal := false
+	if dst.OriginalKey == "" {
+		if donor.OriginalKey == "" || !a.files.Exists(donor.OriginalKey) {
+			return false, nil
 		}
-		stems = append(stems, name)
+		ext := path.Ext(donor.OriginalKey)
+		key := "originals/" + dst.ID + ext
+		if err := a.files.Link(donor.OriginalKey, key); err != nil {
+			return false, err
+		}
+		linkedOriginal = true
+		dst.OriginalKey = key
+		dst.OriginalName = truncate(dst.Title, 100) + ext
+		dst.ContentType = donor.ContentType
+		dst.SizeBytes = donor.SizeBytes
+		dst.ContentHash = donor.ContentHash
 	}
-	if len(stems) == 0 {
-		return a.failFinalize(ctx, s, fmt.Errorf("nenhuma faixa retornada"))
+	for _, name := range donor.Stems {
+		if err := a.files.Link(stemKey(donor.ID, name), stemKey(dst.ID, name)); err != nil {
+			a.files.DeleteTree("stems/" + dst.ID)
+			if linkedOriginal {
+				a.files.Delete(dst.OriginalKey)
+				dst.OriginalKey = ""
+			}
+			return false, err
+		}
 	}
-	s.Stems = stems
-	s.Status = StatusSucceeded
-	s.Progress = 100
-	s.Error = ""
-	return a.store.SaveSong(ctx, s)
+	dst.Stems = append([]string{}, donor.Stems...)
+	dst.Status = StatusSucceeded
+	dst.Progress = 100
+	dst.Error = ""
+	dst.Detail = ""
+	dst.Restarts = 0
+	if dst.DurationSec == 0 {
+		dst.DurationSec = donor.DurationSec
+	}
+	if err := a.store.SaveSong(ctx, dst); err != nil {
+		return false, err
+	}
+	_ = a.store.FillSongAnalysis(ctx, dst.ID, donor.BPM, donor.MusicalKey)
+	if dst.BPM == 0 {
+		dst.BPM = donor.BPM
+	}
+	if dst.MusicalKey == "" {
+		dst.MusicalKey = donor.MusicalKey
+	}
+	log.Printf("música %s reaproveitou as faixas de %s", dst.ID, donor.ID)
+	return true, nil
 }
 
-func (a *App) failFinalize(ctx context.Context, s *Song, cause error) error {
-	log.Printf("finalize %s: %v", s.ID, cause)
-	s.Status = StatusFailed
-	s.Error = "Falha ao salvar as faixas separadas. Toque em tentar novamente."
-	_ = a.store.SaveSong(ctx, s)
-	return cause
-}
+// ---------- arquivos ----------
 
-// replicateWebhook receives completion events from Replicate.
-func (a *App) replicateWebhook(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
-	songID := r.URL.Query().Get("song")
-	if songID == "" || r.URL.Query().Get("sig") != core.SignWebhook(cfg.SigningSecret, songID) {
-		return errUnauthorized("assinatura inválida")
-	}
-	var pred core.Prediction
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil || json.Unmarshal(body, &pred) != nil {
-		return errBadRequest("payload inválido")
-	}
-	s, err := a.store.SongByID(r.Context(), songID)
-	if err != nil {
-		return err
-	}
-	if s == nil || s.PredictionID != pred.ID {
-		writeJSON(w, http.StatusOK, map[string]any{"ignored": true})
-		return nil
-	}
-	// Responde rápido e copia as faixas em segundo plano.
-	cloudflare.WaitUntil(func() {
-		if err := a.syncSong(context.Background(), s, &pred); err != nil {
-			log.Printf("webhook sync %s: %v", s.ID, err)
-		}
-	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	return nil
-}
-
-// getFile streams an R2 object if the signature is valid.
+// getFile entrega um arquivo do disco se a assinatura do link for válida. O http.ServeContent
+// cuida de Range (pular para outro ponto do áudio), If-None-Match e envia direto do disco.
 func (a *App) getFile(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
 	key := r.PathValue("key")
 	q := r.URL.Query()
-	if !core.VerifyFileSig(cfg.SigningSecret, key, q.Get("exp"), q.Get("sig")) {
+	if !core.VerifyFileSig(a.cfg.SigningSecret, key, q.Get("exp"), q.Get("sig")) {
 		return errUnauthorized("link expirado ou inválido")
 	}
-	b, err := bucket()
-	if err != nil {
-		return err
-	}
-	// pedidos de trecho (Range): o navegador usa para pular para outro ponto do áudio
-	if r.Header.Get("Range") != "" {
-		head, err := b.Head(key)
-		if err != nil {
-			return err
-		}
-		if head == nil {
-			return errNotFound("arquivo não encontrado")
-		}
-		ct := head.HTTPMetadata.ContentType
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-		if done, err := serveRange(w, r, key, int64(head.Size), ct, head.HTTPETag); done || err != nil {
-			return err
-		}
-	}
-	obj, err := b.Get(key)
-	if err != nil {
-		return err
-	}
-	if obj == nil || obj.Body == nil {
+	f, st, err := a.files.Open(key)
+	if errors.Is(err, fs.ErrNotExist) {
 		return errNotFound("arquivo não encontrado")
 	}
-	ct := obj.HTTPMetadata.ContentType
-	if ct == "" {
-		ct = "application/octet-stream"
+	if err != nil {
+		return err
 	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Content-Length", fmt.Sprint(obj.Size))
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("ETag", obj.HTTPETag)
-	w.WriteHeader(http.StatusOK)
-	_, err = io.Copy(w, obj.Body)
-	return err
+	defer f.Close()
+	h := w.Header()
+	h.Set("Content-Type", contentTypeOf(key))
+	h.Set("Cache-Control", "private, max-age=3600")
+	h.Set("ETag", `"`+strconv.FormatInt(st.Size(), 36)+"-"+strconv.FormatInt(st.ModTime().UnixMilli(), 36)+`"`)
+	http.ServeContent(w, r, "", st.ModTime(), f)
+	return nil
 }

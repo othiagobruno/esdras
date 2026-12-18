@@ -103,7 +103,7 @@ func (a *App) youtubeResolve(w http.ResponseWriter, r *http.Request) error {
 		}
 		var me *mediaError
 		if errors.As(err, &me) {
-			msg, status := me.Message, http.StatusBadGateway
+			msg, status := me.Message, http.StatusServiceUnavailable
 			if msg == "" {
 				msg = "não foi possível ler este link"
 			}
@@ -115,7 +115,7 @@ func (a *App) youtubeResolve(w http.ResponseWriter, r *http.Request) error {
 			return &apiError{Status: status, Code: "youtube_error", Message: msg}
 		}
 		log.Printf("resolver link: %v", err)
-		return &apiError{Status: http.StatusBadGateway, Code: "youtube_error", Message: "Serviço do YouTube indisponível. Tente novamente."}
+		return &apiError{Status: http.StatusServiceUnavailable, Code: "youtube_error", Message: "Serviço do YouTube indisponível. Tente novamente."}
 	}
 	defer res.Body.Close()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -378,6 +378,10 @@ func (a *App) downloadFailed(ctx context.Context, s *Song, j *Job, err error) ou
 	if permanent || attempt >= a.cfg.DownloadMaxAttempts {
 		if !permanent {
 			msg = "O YouTube não liberou o download depois de várias tentativas. Tente de novo mais tarde."
+			if reason == "bot" {
+				// o IP do servidor está marcado: esperar não resolve, enviar o arquivo sim
+				msg = "O YouTube está bloqueando os downloads do servidor. Envie o arquivo de áudio pelo app enquanto isso."
+			}
 			a.pauseDownloads(reason)
 		}
 		a.failSong(ctx, s, msg, "Falha ao baixar do YouTube.")

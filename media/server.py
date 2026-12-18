@@ -55,7 +55,10 @@ MAX_PARALLEL_DOWNLOADS = max(1, int(os.environ.get("MAX_PARALLEL_DOWNLOADS", "1"
 DOWNLOAD_GAP_SEC = float(os.environ.get("DOWNLOAD_GAP_SEC", "4"))
 # Clientes do YouTube tentados em sequência quando o anterior falha de forma temporária.
 # "default" = escolha do yt-dlp; "mweb" funciona bem com PO Token (provedor bgutil).
-CLIENT_FALLBACKS = [c.strip() for c in os.environ.get("YTDLP_CLIENT_FALLBACKS", "default;mweb").split(";") if c.strip()]
+CLIENT_FALLBACKS = [c.strip() for c in re.split(r"[;,]", os.environ.get("YTDLP_CLIENT_FALLBACKS", "default;mweb")) if c.strip()]
+# Quando o YouTube pede "verificação de robô" ao IP do servidor e há cookies (YTDLP_COOKIES), os
+# pedidos seguintes já saem com cookies por este tempo, sem repetir as tentativas que falham.
+COOKIES_FIRST_SEC = int(os.environ.get("YTDLP_COOKIES_FIRST_SEC", str(6 * 3600)))
 POT_PROVIDER_URL = os.environ.get("POT_PROVIDER_URL", "http://127.0.0.1:4416").strip()
 POT_PROVIDER_CMD = os.environ.get("POT_PROVIDER_CMD", "").strip()
 POT_IDLE_SEC = int(os.environ.get("POT_IDLE_SEC", "300"))
@@ -219,6 +222,33 @@ pot = PotProvider()
 
 _cookie_lock = threading.Lock()
 _cookie_file = None
+_cookies_first_until = 0.0
+
+
+def cookies_first():
+    """True enquanto o servidor estiver marcado pelo YouTube e os cookies estiverem resolvendo."""
+    return time.monotonic() < _cookies_first_until and cookie_file() is not None
+
+
+def remember_cookies_worked():
+    global _cookies_first_until
+    if time.monotonic() >= _cookies_first_until:
+        log(f"o YouTube só liberou com cookies; próximos pedidos já vão com eles por {COOKIES_FIRST_SEC // 60} min")
+    _cookies_first_until = time.monotonic() + COOKIES_FIRST_SEC
+
+
+def forget_cookies_worked():
+    global _cookies_first_until
+    if _cookies_first_until:
+        log("o YouTube recusou os cookies (podem ter expirado: gere um arquivo novo para YTDLP_COOKIES)")
+    _cookies_first_until = 0.0
+
+
+def blocked_message():
+    """O que dizer quando nem os cookies (ou a falta deles) passam pela verificação de robô."""
+    if cookie_file():
+        return "O YouTube recusou os downloads do servidor. Vamos tentar de novo sozinhos."
+    return "O YouTube está bloqueando os downloads do servidor. Envie o arquivo de áudio pelo app enquanto isso."
 
 
 def cookie_file():
@@ -418,17 +448,26 @@ def resolve(url):
     info = None
     last = None
     for attempt in range(2):
-        opts = base_opts(with_cookies=attempt > 0 and last is not None and last.reason == "bot", use_pot=use_pot)
+        with_cookies = cookies_first() or (last is not None and last.reason == "bot" and cookie_file() is not None)
+        opts = base_opts(with_cookies=with_cookies, use_pot=use_pot)
         opts.update({"extract_flat": "in_playlist", "skip_download": True, "playlistend": MAX_PLAYLIST})
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
+            if with_cookies:
+                remember_cookies_worked()
             break
         except yt_dlp.utils.DownloadError as e:
             last = classify(e)
+            if last.reason == "bot" and with_cookies:
+                forget_cookies_worked()
+            if last.retryable and last.reason == "bot" and attempt == 0 and not with_cookies and not cookie_file():
+                # sem cookies não há o que tentar de diferente: repetir só piora a marcação do IP
+                last.message = blocked_message()
+                raise last
             if not last.retryable or attempt == 1:
                 if last.retryable:
-                    last.message = "O YouTube está limitando o servidor agora. Tente de novo em alguns minutos."
+                    last.message = blocked_message() if last.reason == "bot" else "O YouTube está limitando o servidor agora. Tente de novo em alguns minutos."
                 raise last
             time.sleep(2.5)
     if not info:
@@ -516,6 +555,8 @@ def _download_with_fallbacks(video_id):
     """Tenta os clientes de CLIENT_FALLBACKS; depois de uma verificação de robô, usa cookies (se houver)."""
     use_pot = pot.ensure()
     plan = [(c, False) for c in CLIENT_FALLBACKS] or [("default", False)]
+    if cookies_first():
+        plan = [("default", True)] + plan
     last = None
     i = 0
     while i < len(plan):
@@ -531,8 +572,11 @@ def _download_with_fallbacks(video_id):
             log(f"{video_id} cliente={client} cookies={with_cookies}: {last.reason}")
             if not last.retryable:
                 raise last
-            if last.reason == "bot" and cookie_file() and not any(c for _, c in plan):
-                plan.append(("default", True))
+            if last.reason == "bot":
+                if with_cookies:
+                    forget_cookies_worked()
+                elif cookie_file() and not any(c for _, c in plan):
+                    plan.append(("default", True))
             if i < len(plan):
                 time.sleep(2.0)
             continue
@@ -562,8 +606,13 @@ def _download_with_fallbacks(video_id):
         if not meta["durationSec"]:
             meta["durationSec"] = int(got)
         took = max(time.monotonic() - started, 0.01)
-        log(f"{video_id} baixado: {size >> 10} KB em {took:.1f}s ({size / took / 1024:.0f} KB/s), {got:.0f}s de áudio, .{ext}, cliente={client}")
+        log(f"{video_id} baixado: {size >> 10} KB em {took:.1f}s ({size / took / 1024:.0f} KB/s), {got:.0f}s de áudio, .{ext}, "
+            f"cliente={client}{' com cookies' if with_cookies else ''}")
+        if with_cookies:
+            remember_cookies_worked()
         return tmp, path, ext, meta
+    if last is not None and last.reason == "bot":
+        last.message = blocked_message()
     raise last or ApiError(503, "Não foi possível baixar o áudio agora.", reason="unknown", retryable=True)
 
 
@@ -776,6 +825,8 @@ class Handler(BaseHTTPRequestHandler):
                 "active": _active,
                 "downloads_waiting": _dl_waiting,
                 "pot_provider": pot.status(),
+                "cookies": cookie_file() is not None,
+                "cookies_first": cookies_first(),
             })
         self._json(404, {"error": "not found"})
 
@@ -893,7 +944,9 @@ def main():
     os.makedirs(WORK, exist_ok=True)
     threading.Thread(target=maintenance, daemon=True).start()
     log(f"ouvindo na porta {PORT} (yt-dlp {yt_dlp.version.__version__}; {MAX_PARALLEL_DOWNLOADS} download e "
-        f"{MAX_PARALLEL_FFMPEG} ffmpeg por vez; PO Token: {pot.status()}; atualização automática: {'sim' if AUTO_UPDATE else 'não'})")
+        f"{MAX_PARALLEL_FFMPEG} ffmpeg por vez; PO Token: {pot.status()}; atualização automática: {'sim' if AUTO_UPDATE else 'não'}; "
+        f"cookies: {'sim' if cookie_file() else 'não'}; proxy: {'sim' if os.environ.get('YTDLP_PROXY', '').strip() else 'não'}; "
+        f"clientes: {', '.join(CLIENT_FALLBACKS)})")
     server = make_server(PORT, Handler)
     try:
         server.serve_forever()

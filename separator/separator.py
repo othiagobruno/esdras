@@ -146,8 +146,10 @@ class Engine:
         env = dict(os.environ, PYTHONUNBUFFERED="1")
         env.setdefault("MALLOC_ARENA_MAX", "2")  # menos fragmentação de memória no glibc
         self.events = queue.Queue()
+        # o que o motor escreve em stderr são avisos comuns (tempo de cada música, pico de memória):
+        # vão para a saída normal do serviço, para a plataforma não os marcar como erro
         self.proc = subprocess.Popen([sys.executable, "-u", ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     text=True, bufsize=1, env=env)
+                                     stderr=sys.stdout, text=True, bufsize=1, env=env)
         threading.Thread(target=self._read, args=(self.proc, self.events), daemon=True).start()
         log(f"motor iniciado (pid {self.proc.pid})")
 

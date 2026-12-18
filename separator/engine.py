@@ -89,6 +89,10 @@ torch.set_num_threads(THREADS)
 torch.set_num_interop_threads(1)
 torch.set_grad_enabled(False)
 torch.set_flush_denormal(True)
+try:
+    torch.backends.nnpack.set_flags(False)  # não é usado aqui e só gera um aviso em CPUs sem suporte
+except Exception:  # noqa: BLE001
+    pass
 
 
 def decode(src, pcm_path, samplerate, channels, max_sec):

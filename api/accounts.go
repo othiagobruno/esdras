@@ -42,7 +42,7 @@ func (a *App) firebaseCall(ctx context.Context, method string, body any, out any
 	res, err := a.http.Do(req)
 	if err != nil {
 		log.Printf("firebase: %v", err)
-		return &apiError{Status: http.StatusBadGateway, Code: "auth_error", Message: "Não foi possível entrar agora. Tente novamente."}
+		return &apiError{Status: http.StatusServiceUnavailable, Code: "auth_error", Message: "Não foi possível entrar agora. Tente novamente."}
 	}
 	defer res.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -78,7 +78,7 @@ func firebaseError(code string) error {
 	}[c]
 	if msg == "" {
 		log.Printf("firebase: %s", code)
-		return &apiError{Status: http.StatusBadGateway, Code: "auth_error", Message: "Não foi possível entrar agora. Tente novamente."}
+		return &apiError{Status: http.StatusServiceUnavailable, Code: "auth_error", Message: "Não foi possível entrar agora. Tente novamente."}
 	}
 	status := http.StatusBadRequest
 	if c == "EMAIL_NOT_FOUND" || c == "INVALID_PASSWORD" || c == "INVALID_LOGIN_CREDENTIALS" {

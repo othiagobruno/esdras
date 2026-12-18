@@ -48,7 +48,13 @@ func writeError(w http.ResponseWriter, err error) {
 	if !errors.As(err, &ae) {
 		ae = errInternal(err)
 	}
-	writeJSON(w, ae.Status, map[string]any{"error": ae})
+	status := ae.Status
+	if status == http.StatusBadGateway || status == http.StatusGatewayTimeout {
+		// proxies na frente da API trocam o corpo de respostas 502/504 por uma página própria,
+		// e o app ficaria sem a mensagem de erro
+		status = http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, map[string]any{"error": ae})
 }
 
 func readJSON(r *http.Request, v any) error {

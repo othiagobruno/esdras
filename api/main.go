@@ -35,7 +35,8 @@ type App struct {
 }
 
 func main() {
-	log.SetFlags(0) // a plataforma já põe data e hora nos logs
+	log.SetFlags(0)          // a plataforma já põe data e hora nos logs
+	log.SetOutput(os.Stdout) // e marcaria como erro tudo o que saísse em stderr
 	cfg, err := loadConfig()
 	if err != nil {
 		log.Fatalf("configuração: %v", err)

@@ -44,13 +44,20 @@ Os três serviços foram feitos para dividir uma máquina pequena com outros pro
 
 | Serviço | Parado | Trabalhando | Limite no qhost |
 |---|---|---|---|
-| `api` | ~5 MB | ~25 MB; uploads e downloads passam direto para o disco | 0,5 vCPU · 256 MB |
+| `api` | ~5 MB | ~25 MB; uploads e downloads passam direto para o disco | 0,25 vCPU · 256 MB |
 | `media` | ~100 MB | um download e um `ffmpeg` por vez (uma thread cada); o provedor de PO Token (Node) só fica ligado enquanto há downloads | 0,5 vCPU · 768 MB |
-| `separator` | ~30 MB (o modelo sai da memória depois de 2 min sem fila) | ~2 GB fixos, seja a música de 3 ou de 20 minutos; threads = limite de CPU do contêiner | 1 vCPU · 3 GB |
+| `separator` | ~30 MB (o modelo sai da memória depois de 2 min sem fila) | ~1,8 GB fixos, seja a música de 3 ou de 20 minutos; threads = limite de CPU do contêiner | 1 vCPU · 3 GB |
+
+Os limites somam 1,75 vCPU no pior caso (separação, mudança de tom e API ocupadas ao mesmo tempo) — a máquina atual tem 2 vCPU e 8 GB, divididos com outros projetos. Parado, o backend inteiro usa ~140 MB e nenhuma CPU.
 
 O separador não usa o `python -m demucs` (que carrega a música e as seis faixas inteiras na memória: 4,8 GB numa música de 8 minutos). O [`engine.py`](separator/engine.py) aplica o mesmo modelo, com os mesmos blocos e pesos — o resultado é idêntico —, lendo o áudio do disco e gravando os MP3 aos poucos.
 
-A velocidade da separação depende só da CPU que o `separator` pode usar. Para acelerar, aumente o `cpuLimit` dele (as threads acompanham sozinhas). `GET /v1/internal/stats` (com `X-Internal-Token`) mostra as filas, o disco usado, a carga da máquina e os limites do contêiner.
+A velocidade depende só da CPU que cada serviço pode usar (medido em produção, dezembro de 2026):
+
+- **Separação** com 1 vCPU: metade do tempo real — uma música de 4 minutos leva ~8 minutos. Com 2 vCPU, ~4 minutos (as threads acompanham o `cpuLimit` do `separator` sozinhas).
+- **Mudança de tom** com 0,5 vCPU: ~1,2 s por faixa para cada 6 s de música — as seis faixas de uma música de 4 minutos levam ~5 minutos (a metade com 1 vCPU no `media`). Cada tom é feito uma vez e fica em cache.
+
+`GET /v1/internal/stats` (com `X-Internal-Token`) mostra as filas, o disco usado, a carga da máquina e os limites do contêiner.
 
 ## Rodando localmente
 
@@ -119,7 +126,15 @@ Cada serviço só é reconstruído quando a sua pasta muda (`watchPatterns`). Va
 
 Ajustes opcionais — `api`: `MAX_UPLOAD_MB` (60), `MAX_DURATION_SEC` (1200), `DOWNLOAD_CONCURRENCY`/`SEPARATE_CONCURRENCY`/`RENDER_CONCURRENCY` (1), `RENDER_TTL_DAYS` (30). `separator`: `SEP_THREADS`, `IDLE_EXIT_SEC` (120), `MP3_BITRATE` (256). `media`: `MAX_PARALLEL_FFMPEG`, `DOWNLOAD_GAP_SEC` (4), `POT_IDLE_SEC` (300), `YTDLP_AUTO_UPDATE` (1: procura uma versão nova do `yt-dlp` uma vez por dia e se reinicia quando está ocioso).
 
-Se o YouTube bloquear o IP do servidor ("Sign in to confirm you're not a bot"), configure `YTDLP_COOKIES` (arquivo de cookies no formato Netscape, em texto ou base64) e/ou `YTDLP_PROXY` no serviço `media`.
+### YouTube e o IP do servidor
+
+O YouTube recusa downloads de IPs de datacenter que ele marcou ("Sign in to confirm you're not a bot"). Quando isso acontece, **nenhum** cliente do `yt-dlp` passa (testados 12, com PO Token) e o app avisa para enviar o arquivo de áudio. Há três saídas, todas no serviço `media`:
+
+- `YTDLP_COOKIES`: cookies de uma conta do YouTube (arquivo no formato Netscape, em texto ou base64). Use uma conta só para isso — o YouTube pode restringi-la. Depois que os cookies resolvem uma vez, os pedidos seguintes já saem com eles por 6 horas.
+- `YTDLP_PROXY`: um proxy de saída (`http://usuario:senha@host:porta`), de preferência residencial.
+- IPv6: se a máquina tiver IPv6 e a rede dos contêineres o repassar, o `yt-dlp` passa a sair por ele, que raramente está marcado.
+
+`GET /health` do `media` informa `cookies` e `cookies_first`; o log de partida mostra se há cookies e proxy configurados.
 
 Backup: tudo o que importa está no volume `/data` do `api` (`esdras.db`, `files/`, `secrets.json`).
 

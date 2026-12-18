@@ -681,3 +681,93 @@ func TestSameAudioAhead(t *testing.T) {
 		t.Fatal("vídeo diferente não deveria esperar")
 	}
 }
+
+func TestPlaylistsAndAudioFromMac(t *testing.T) {
+	e := newEnv(t)
+	tok := e.login("a")
+	e.media.failFirst.Store(1 << 20) // o YouTube recusa o servidor sempre
+	downloadBackoff = []time.Duration{time.Hour}
+	items := []map[string]any{{"id": "aaaaaaaaaaa", "title": "Um"}, {"id": "bbbbbbbbbbb", "title": "Dois"}}
+	_, out := e.call("POST", "/v1/youtube/import", tok, map[string]any{"items": items, "playlist": map[string]any{"id": "PL1", "title": "Louvor"}})
+	id := out["songs"].([]any)[0].(map[string]any)["id"].(string)
+
+	// a mesma música em outra playlist, em outro lugar: não duplica
+	st, out := e.call("POST", "/v1/youtube/import", tok, map[string]any{"items": []map[string]any{items[1], items[0]}, "playlist": map[string]any{"id": "PL2", "title": "Ensaio"}})
+	if st != 201 || len(out["songs"].([]any)) != 0 {
+		t.Fatalf("segunda playlist: %d %v", st, out)
+	}
+	lists := func(token string) map[string][]any {
+		res := map[string][]any{}
+		_, out := e.call("GET", "/v1/songs", token, nil)
+		for _, s := range out["songs"].([]any) {
+			m := s.(map[string]any)
+			ls, _ := m["playlists"].([]any)
+			res[m["title"].(string)] = ls
+		}
+		return res
+	}
+	if l := lists(tok); len(l) != 2 || len(l["Um"]) != 2 || l["Um"][0].(map[string]any)["title"] != "Louvor" ||
+		l["Um"][0].(map[string]any)["pos"].(float64) != 0 || l["Um"][1].(map[string]any)["pos"].(float64) != 1 {
+		t.Fatalf("playlists: %v", l)
+	}
+
+	// o app do Mac entrega o áudio
+	tokB := e.login("b")
+	if st, _ = e.call("POST", "/v1/songs/"+id+"/audio", tokB, audio("x"), "X-Filename", "a.m4a"); st != 404 {
+		t.Errorf("música de outra pessoa: %d", st)
+	}
+	if st, _ = e.call("POST", "/v1/songs/"+id+"/audio", tok, []byte("curto"), "X-Filename", "a.m4a"); st != 400 {
+		t.Errorf("áudio incompleto: %d", st)
+	}
+	data := bytes.Repeat([]byte("mac"), 10000)
+	if st, out = e.call("POST", "/v1/songs/"+id+"/audio", tok, data, "X-Filename", "a.m4a"); st != 200 {
+		t.Fatalf("entregar áudio: %d %v", st, out)
+	}
+	e.waitSong(tok, id, StatusSucceeded)
+	if st, _ = e.call("POST", "/v1/songs/"+id+"/audio", tok, data, "X-Filename", "a.m4a"); st != 409 {
+		t.Errorf("segunda entrega: %d", st)
+	}
+
+	// áudio vindo de um app não é repassado a outra pessoa que importe o mesmo vídeo
+	_, out = e.call("POST", "/v1/youtube/import", tokB, map[string]any{"items": items[:1], "playlist": map[string]any{"id": "PL1", "title": "Louvor"}})
+	if s := out["songs"].([]any)[0].(map[string]any); s["status"] != StatusDownloading {
+		t.Errorf("reaproveitou áudio não confiável: %v", s)
+	}
+
+	// aparelho -> conta: a playlist repetida é juntada
+	ctx := context.Background()
+	a, _ := e.app.store.UserByDevice(ctx, deviceHandle(strings.Repeat("a", 40)))
+	b, _ := e.app.store.UserByDevice(ctx, deviceHandle(strings.Repeat("b", 40)))
+	if err := e.app.store.MoveSongs(ctx, b.ID, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.store.DeleteUser(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	refs, _ := e.app.store.PlaylistsOf(ctx, a.ID)
+	names := map[string]int{}
+	for _, rs := range refs {
+		for _, p := range rs {
+			names[p.ID]++
+		}
+	}
+	if len(refs) != 3 || len(names) != 2 {
+		t.Errorf("playlists depois de juntar: %v", refs)
+	}
+
+	// o Mac também não conseguiu: mostra o motivo; importar de novo tenta a mesma música
+	_, out = e.call("GET", "/v1/songs", tok, nil)
+	for _, s := range out["songs"].([]any) {
+		if m := s.(map[string]any); m["title"] == "Dois" {
+			id = m["id"].(string)
+		}
+	}
+	e.call("POST", "/v1/songs/"+id+"/audio-failed", tok, map[string]any{"message": "Vídeo removido."})
+	if s := e.waitSong(tok, id, StatusFailed); s["error"] != "Vídeo removido." {
+		t.Errorf("motivo: %v", s["error"])
+	}
+	_, out = e.call("POST", "/v1/youtube/import", tok, map[string]any{"items": items[1:]})
+	if ss := out["songs"].([]any); len(ss) != 1 || ss[0].(map[string]any)["id"] != id || ss[0].(map[string]any)["status"] != StatusDownloading {
+		t.Errorf("importar uma que falhou: %v", out)
+	}
+}

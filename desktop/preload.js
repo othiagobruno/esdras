@@ -1,9 +1,12 @@
 // Ponte mínima e segura entre o Electron e o app web.
-const { contextBridge } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('esdrasDesktop', {
   platform: process.platform,
   isDesktop: true,
+  // YouTube pela conexão deste Mac (ver ytdl.js)
+  youtubeDownload: (id) => ipcRenderer.invoke('youtube:download', id),
+  youtubeResolve: (url) => ipcRenderer.invoke('youtube:resolve', url),
 });
 
 // A barra de título fica oculta (titleBarStyle: hiddenInset). O app marca as áreas de

@@ -6,7 +6,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { C, R, S } from '@/constants/theme';
 import type { Song } from '@/lib/api';
 import { formatTime } from '@/lib/music';
-import { isHovered } from '@/lib/platform';
+import { downloadsHere, isHovered } from '@/lib/platform';
 import { STEM_ORDER } from '@/lib/stems';
 
 import { ProgressBar, T } from './ui';
@@ -14,7 +14,8 @@ import { ProgressBar, T } from './ui';
 export function statusInfo(song: Song): { text: string; color: string } {
   switch (song.status) {
     case 'downloading':
-      return { text: song.detail ? 'Aguardando o YouTube · nova tentativa em breve' : 'Baixando do YouTube…', color: C.youtube };
+      if (downloadsHere || !song.detail) return { text: 'Baixando do YouTube…', color: C.youtube };
+      return { text: song.detail.includes('no Mac') ? 'Abra o Esdras no Mac para baixar' : 'Aguardando o YouTube…', color: C.youtube };
     case 'uploaded':
     case 'processing':
       if (song.progress > 0) return { text: `Separando faixas · ${song.progress}%`, color: C.warning };

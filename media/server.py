@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import yt_dlp
 
@@ -248,7 +248,7 @@ def blocked_message():
     """O que dizer quando nem os cookies (ou a falta deles) passam pela verificação de robô."""
     if cookie_file():
         return "O YouTube recusou os downloads do servidor. Vamos tentar de novo sozinhos."
-    return "O YouTube está bloqueando os downloads do servidor. Envie o arquivo de áudio pelo app enquanto isso."
+    return "O YouTube bloqueou o servidor. Abra o Esdras no Mac, na mesma conta, e cole o link lá."
 
 
 def cookie_file():
@@ -440,7 +440,34 @@ def classify(err):
     return ApiError(503, "Não foi possível acessar o YouTube agora. Vamos tentar de novo sozinhos.", msg[-400:], reason="unknown", retryable=True)
 
 
+def oembed(url):
+    """Título e canal de um vídeo pela API pública de incorporação (oEmbed) do YouTube. Serve para o
+    link entrar na biblioteca quando a leitura completa é recusada; a duração fica desconhecida."""
+    vid = (parse_qs(urlparse(url).query).get("v") or [""])[0]
+    if not VIDEO_ID_RE.match(vid):
+        return None
+    try:
+        q = urlencode({"url": f"https://www.youtube.com/watch?v={vid}", "format": "json"})
+        with urllib.request.urlopen(f"https://www.youtube.com/oembed?{q}", timeout=10) as r:
+            d = json.load(r)
+    except Exception as e:  # noqa: BLE001
+        log(f"oembed {vid}: {e!r}")
+        return None
+    e = entry_json({"id": vid, "title": d.get("title"), "channel": d.get("author_name")})
+    return {"kind": "video", "id": vid, "title": e["title"], "author": e["artist"], "entries": [e]}
+
+
 def resolve(url):
+    try:
+        return _resolve(url)
+    except ApiError as e:
+        basic = oembed(validate_url(url)) if e.reason in ("bot", "rate_limited") else None
+        if basic is None:
+            raise
+        return basic
+
+
+def _resolve(url):
     url = validate_url(url)
     if not url:
         raise ApiError(400, "Cole um link válido do YouTube ou YouTube Music.")

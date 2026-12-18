@@ -1,8 +1,22 @@
 import { Platform, useWindowDimensions, type PressableStateCallbackType } from 'react-native';
 
-/** Rodando dentro do app do Mac (Electron expõe window.esdrasDesktop no preload). */
-export const isDesktopShell =
-  Platform.OS === 'web' && typeof window !== 'undefined' && !!(window as { esdrasDesktop?: unknown }).esdrasDesktop;
+type DesktopBridge = {
+  /** Baixa o áudio de um vídeo pela conexão deste Mac (versões antigas do app não têm). */
+  youtubeDownload?: (id: string) => Promise<
+    { ok: true; ext: string; data: Uint8Array<ArrayBuffer> } | { ok: false; message: string; permanent: boolean }
+  >;
+  youtubeResolve?: (url: string) => Promise<{ ok: true; result: unknown } | { ok: false; message: string }>;
+};
+
+/** Ponte com o app do Mac (Electron expõe window.esdrasDesktop no preload). */
+export const desktopBridge: DesktopBridge | undefined =
+  Platform.OS === 'web' && typeof window !== 'undefined' ? (window as { esdrasDesktop?: DesktopBridge }).esdrasDesktop : undefined;
+
+/** Rodando dentro do app do Mac. */
+export const isDesktopShell = !!desktopBridge;
+
+/** Este aparelho baixa do YouTube sozinho, sem depender do servidor. */
+export const downloadsHere = !!desktopBridge?.youtubeDownload;
 
 export const SIDEBAR_WIDTH = 252;
 

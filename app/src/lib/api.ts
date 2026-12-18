@@ -2,6 +2,8 @@ import Constants from 'expo-constants';
 import { File, UploadType } from 'expo-file-system';
 import { Platform } from 'react-native';
 
+import { desktopBridge } from './platform';
+
 /** URL da API: EXPO_PUBLIC_API_URL > app.json extra.apiUrl > dev local. */
 function resolveApiUrl(): string {
   const fromEnv = process.env.EXPO_PUBLIC_API_URL;
@@ -61,6 +63,8 @@ export interface Song {
   stems: Stem[];
   createdAt: number;
   updatedAt: number;
+  /** playlists em que a música está (só na lista da biblioteca) */
+  playlists?: { id: string; title: string; pos: number; createdAt: number }[];
 }
 
 export interface YouTubeEntry {
@@ -165,9 +169,26 @@ export const api = {
   mix: (id: string, param: string) =>
     request<{ render: Render }>('GET', `/v1/songs/${id}/mix/${param}`).then((r) => r.render),
 
-  youtubeResolve: (url: string) => request<YouTubeResolve>('POST', '/v1/youtube/resolve', { url }),
-  youtubeImport: (items: YouTubeEntry[]) =>
+  async youtubeResolve(url: string): Promise<YouTubeResolve> {
+    // no Mac lê o link pela própria conexão; se não der, pergunta ao servidor
+    const local = await desktopBridge?.youtubeResolve?.(url).catch(() => null);
+    if (local?.ok) return local.result as YouTubeResolve;
+    return request<YouTubeResolve>('POST', '/v1/youtube/resolve', { url });
+  },
+  /** Entrega ao servidor o áudio de um vídeo baixado neste aparelho. */
+  async deliverAudio(id: string, ext: string, data: Uint8Array<ArrayBuffer>): Promise<void> {
+    const res = await fetch(`${API_URL}/v1/songs/${id}/audio`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken ?? ''}`, 'Content-Type': 'application/octet-stream', 'X-Filename': `audio.${ext}` },
+      body: data,
+    });
+    // 409: o áudio já chegou por outro caminho
+    if (!res.ok && res.status !== 409) throw await parseError(res.status, await res.text());
+  },
+  audioFailed: (id: string, message: string) => request<{ ok: boolean }>('POST', `/v1/songs/${id}/audio-failed`, { message }),
+  youtubeImport: (items: YouTubeEntry[], playlist?: { id: string; title: string }) =>
     request<{ songs: Song[]; skipped: number }>('POST', '/v1/youtube/import', {
+      playlist,
       items: items.map(({ id, title, artist, durationSec }) => ({ id, title, artist, durationSec })),
     }),
 

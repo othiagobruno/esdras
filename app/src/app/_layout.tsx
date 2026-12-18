@@ -9,10 +9,11 @@ import { Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { DragRegion } from '@/components/DragRegion';
+import { MacDownloader } from '@/components/MacDownloader';
 import { Sidebar } from '@/components/Sidebar';
 import { Button, EmptyState, Loading } from '@/components/ui';
 import { C } from '@/constants/theme';
-import { isDesktopShell, useDesktop } from '@/lib/platform';
+import { downloadsHere, isDesktopShell, useDesktop } from '@/lib/platform';
 import { SessionProvider, useSession } from '@/lib/session';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -57,6 +58,7 @@ function Gate() {
       }}>
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="song/[id]" options={{ title: '' }} />
+      <Stack.Screen name="playlist/[id]" options={{ title: '' }} />
       <Stack.Screen name="account" options={{ title: '', presentation: Platform.OS === 'ios' ? 'modal' : 'card' }} />
       <Stack.Screen
         name="youtube"
@@ -69,10 +71,18 @@ function Gate() {
       />
     </Stack>
   );
-  if (!desktop) return stack;
+  const downloader = downloadsHere ? <MacDownloader /> : null;
+  if (!desktop)
+    return (
+      <>
+        {downloader}
+        {stack}
+      </>
+    );
   // Mac / web largo: barra lateral fixa + conteúdo
   return (
     <View style={{ flex: 1, flexDirection: 'row' }}>
+      {downloader}
       <Sidebar />
       <View style={{ flex: 1, backgroundColor: C.bg }}>
         <DragRegion />

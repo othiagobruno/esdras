@@ -36,7 +36,8 @@ App (Expo Go / Mac) ──► api (Go)  ── volume /data: SQLite + áudio + s
 - **Tom:** renderizado no servidor (ffmpeg + rubberband, preservando formantes na voz) e guardado em cache por semitom.
 - **Andamento:** no aparelho (`expo-audio`, `setPlaybackRate` com correção de tom), de 50% a 150%.
 - **Mixer:** 6 players sincronizados (correção de deriva), volume, mudo, solo, predefinições ("Sem voz"...), loop A‑B, exportar MP3, compartilhar faixas.
-- **YouTube:** links de vídeo, música, álbum ou playlist (20 min por música).
+- **YouTube:** links de vídeo, música, álbum ou playlist (20 min por música). O app do Mac baixa pela conexão da pessoa, inclusive o que foi importado no celular com a mesma conta.
+- **Playlists:** cada playlist importada aparece na biblioteca com o nome e a ordem originais; a mesma música pode estar em várias.
 
 ### Consumo do servidor
 
@@ -128,7 +129,11 @@ Ajustes opcionais — `api`: `MAX_UPLOAD_MB` (60), `MAX_DURATION_SEC` (1200), `D
 
 ### YouTube e o IP do servidor
 
-O YouTube recusa downloads de IPs de datacenter que ele marcou ("Sign in to confirm you're not a bot"). Quando isso acontece, **nenhum** cliente do `yt-dlp` passa (testados 12, com PO Token) e o app avisa para enviar o arquivo de áudio. Há três saídas, todas no serviço `media`:
+O YouTube recusa downloads de IPs de datacenter que ele marcou ("Sign in to confirm you're not a bot"). Quando isso acontece, **nenhum** cliente do `yt-dlp` passa (testados 12, com PO Token) e o servidor sozinho não consegue baixar.
+
+Por isso o **app do Mac** baixa por conta própria ([`desktop/ytdl.js`](desktop/ytdl.js)): ele busca o `yt-dlp` oficial na release do GitHub, confere o SHA-256, guarda na pasta de dados do app e verifica atualizações uma vez por dia. O áudio vai para `POST /v1/songs/{id}/audio` e segue para a separação. O Mac precisa estar aberto e na mesma conta do celular. Áudio entregue assim não é reaproveitado para outras pessoas só pelo id do vídeo, porque o servidor não tem como conferir a origem.
+
+Para o servidor também conseguir baixar, há três saídas, todas no serviço `media`:
 
 - `YTDLP_COOKIES`: cookies de uma conta do YouTube (arquivo no formato Netscape, em texto ou base64). Use uma conta só para isso — o YouTube pode restringi-la. Depois que os cookies resolvem uma vez, os pedidos seguintes já saem com eles por 6 horas.
 - `YTDLP_PROXY`: um proxy de saída (`http://usuario:senha@host:porta`), de preferência residencial.
@@ -195,7 +200,9 @@ Para ver o que está publicado: `npx eas-cli@latest update:list --branch product
 | POST/GET | `/v1/songs/{id}/pitch[/{n}]` | renderizar/consultar faixas em outro tom (−12..+12) |
 | POST/GET | `/v1/songs/{id}/mix[/{param}]` | exportar mix (tom, andamento, volumes) |
 | POST | `/v1/youtube/resolve` | `{url}` → música ou playlist |
-| POST | `/v1/youtube/import` | `{items}` → cria músicas e enfileira downloads |
+| POST | `/v1/youtube/import` | `{items, playlist?: {id, title}}` → cria músicas (dentro da playlist) e enfileira downloads |
+| POST | `/v1/songs/{id}/audio` | áudio de um vídeo baixado pelo app do Mac (bytes; `X-Filename` dá a extensão) |
+| POST | `/v1/songs/{id}/audio-failed` | `{message}` → o Mac também não conseguiu baixar |
 | POST | `/v1/songs/retry-failed` | tentar de novo todas as que falharam |
 | GET | `/v1/files/{key}` | download por URL assinada (aceita `Range`) |
 | GET | `/v1/internal/stats` | filas, disco e carga do servidor (`X-Internal-Token`) |

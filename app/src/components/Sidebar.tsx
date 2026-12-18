@@ -1,10 +1,12 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useQuery } from '@tanstack/react-query';
 import { router, usePathname } from 'expo-router';
+import { useMemo } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { C, S } from '@/constants/theme';
 import { api, type Song } from '@/lib/api';
+import { groupByPlaylist, isPending } from '@/lib/playlists';
 import { isDesktopShell, isHovered, SIDEBAR_WIDTH } from '@/lib/platform';
 import { useSession } from '@/lib/session';
 
@@ -18,9 +20,7 @@ const NAV: { href: '/' | '/add' | '/settings'; label: string; icon: IconName }[]
   { href: '/settings', label: 'Ajustes', icon: 'settings-outline' },
 ];
 
-const isPending = (s: Song) => s.status === 'downloading' || s.status === 'processing' || s.status === 'uploaded';
-
-/** Barra lateral do app de desktop: navegação + todas as músicas. */
+/** Barra lateral do app de desktop: navegação, playlists e músicas avulsas. */
 export function Sidebar() {
   const path = usePathname();
   const { user } = useSession();
@@ -29,6 +29,42 @@ export function Sidebar() {
     queryFn: api.songs,
     refetchInterval: (q) => ((q.state.data ?? []).some(isPending) ? 4000 : false),
   });
+
+  const { playlists, loose } = useMemo(() => groupByPlaylist(songs.data ?? []), [songs.data]);
+
+  const renderSong = (s: Song) => {
+    const active = path === `/song/${s.id}`;
+    return (
+      <Pressable
+        key={s.id}
+        onPress={() => {
+          if (active) return;
+          // de uma música para outra: substitui a tela em vez de empilhar. Assim a anterior
+          // fecha (para de tocar e libera a memória) e não ficam várias abertas por trás.
+          if (path.startsWith('/song/')) router.replace(`/song/${s.id}`);
+          else router.navigate(`/song/${s.id}`);
+        }}
+        accessibilityRole="button"
+        accessibilityLabel={s.title}
+        style={(st) => [styles.song, active ? styles.active : isHovered(st) && styles.hover]}>
+        <Artwork song={s} size={34} radius={7} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.songTitle} numberOfLines={1}>
+            {s.title}
+          </Text>
+          <Text style={[styles.songSub, isPending(s) && { color: C.warning }, s.status === 'failed' && { color: C.danger }]} numberOfLines={1}>
+            {isPending(s)
+              ? s.status === 'downloading'
+                ? 'Baixando…'
+                : `Separando${s.progress ? ` ${s.progress}%` : '…'}`
+              : s.status === 'failed'
+                ? 'Falhou'
+                : s.artist || 'Sem artista'}
+          </Text>
+        </View>
+      </Pressable>
+    );
+  };
 
   return (
     <View style={[styles.sidebar, isDesktopShell ? styles.vibrant : styles.solid]}>
@@ -42,41 +78,21 @@ export function Sidebar() {
         ))}
       </View>
 
-      <Text style={styles.section}>Músicas</Text>
+      <Text style={styles.section}>{playlists.length > 0 ? 'Playlists' : 'Músicas'}</Text>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: S.sm, paddingBottom: S.lg, gap: 1 }}>
-        {(songs.data ?? []).map((s) => {
-          const active = path === `/song/${s.id}`;
-          return (
-            <Pressable
-              key={s.id}
-              onPress={() => {
-                if (active) return;
-                // de uma música para outra: substitui a tela em vez de empilhar. Assim a anterior
-                // fecha (para de tocar e libera a memória) e não ficam várias abertas por trás.
-                if (path.startsWith('/song/')) router.replace(`/song/${s.id}`);
-                else router.navigate(`/song/${s.id}`);
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={s.title}
-              style={(st) => [styles.song, active ? styles.active : isHovered(st) && styles.hover]}>
-              <Artwork song={s} size={34} radius={7} />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.songTitle} numberOfLines={1}>
-                  {s.title}
-                </Text>
-                <Text style={[styles.songSub, isPending(s) && { color: C.warning }, s.status === 'failed' && { color: C.danger }]} numberOfLines={1}>
-                  {isPending(s)
-                    ? s.status === 'downloading'
-                      ? 'Baixando…'
-                      : `Separando${s.progress ? ` ${s.progress}%` : '…'}`
-                    : s.status === 'failed'
-                      ? 'Falhou'
-                      : s.artist || 'Sem artista'}
-                </Text>
-              </View>
-            </Pressable>
-          );
-        })}
+        {playlists.map((p) => (
+          <View key={p.id} style={{ paddingBottom: S.sm }}>
+            <Item
+              label={p.title}
+              icon="list-outline"
+              active={path === `/playlist/${p.id}`}
+              onPress={() => router.navigate(`/playlist/${p.id}`)}
+            />
+            {p.songs.map((s) => renderSong(s))}
+          </View>
+        ))}
+        {playlists.length > 0 && loose.length > 0 && <Text style={[styles.section, { paddingHorizontal: S.sm }]}>Outras músicas</Text>}
+        {loose.map((s) => renderSong(s))}
         {songs.data?.length === 0 && <Text style={[styles.songSub, { padding: S.sm }]}>Nenhuma música ainda.</Text>}
       </ScrollView>
       <View style={styles.footer}>

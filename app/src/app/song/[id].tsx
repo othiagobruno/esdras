@@ -13,7 +13,7 @@ import { api, errorMessage, type Song } from '@/lib/api';
 import { deleteSongCache } from '@/lib/cache';
 import { confirm, notify } from '@/lib/dialog';
 import { formatTime } from '@/lib/music';
-import { useDesktop } from '@/lib/platform';
+import { downloadsHere, useDesktop } from '@/lib/platform';
 
 const pending = (s?: Song) => !!s && (s.status === 'downloading' || s.status === 'processing' || s.status === 'uploaded');
 
@@ -167,7 +167,7 @@ function ProcessingView({ song }: { song: Song }) {
       <View style={{ gap: S.sm }}>
         <T style={{ fontWeight: '700', fontSize: 17 }}>{song.status === 'downloading' ? 'Baixando do YouTube…' : info.text}</T>
         <ProgressBar value={song.status === 'processing' ? Math.max(0.04, song.progress / 100) : 0.04} color={C.text} height={4} />
-        {!!song.detail && (
+        {!!song.detail && !(downloadsHere && song.status === 'downloading') && (
           <T variant="small" style={{ color: C.textDim }}>
             {song.detail}
           </T>

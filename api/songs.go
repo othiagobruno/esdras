@@ -54,6 +54,8 @@ type songJSON struct {
 	Stems        []stemJSON `json:"stems"`
 	CreatedAt    int64      `json:"createdAt"`
 	UpdatedAt    int64      `json:"updatedAt"`
+	// Playlists só vem na lista da biblioteca (GET /v1/songs).
+	Playlists []playlistRef `json:"playlists,omitempty"`
 }
 
 // queueView é a posição de cada música nas filas (quantas estão na frente).
@@ -138,10 +140,16 @@ func (a *App) listSongs(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	lists, err := a.store.PlaylistsOf(r.Context(), currentUser(r).ID)
+	if err != nil {
+		return err
+	}
 	base, qv := a.base(r), a.queueViewFor(r.Context(), songs...)
 	out := make([]songJSON, 0, len(songs))
 	for _, s := range songs {
-		out = append(out, a.toSongJSON(s, base, qv))
+		sj := a.toSongJSON(s, base, qv)
+		sj.Playlists = lists[s.ID]
+		out = append(out, sj)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"songs": out})
 	return nil
@@ -418,6 +426,9 @@ func (a *App) tryClone(ctx context.Context, dst *Song) (bool, error) {
 			}
 			return false, err
 		}
+	}
+	if err := a.store.InheritClientAudio(ctx, dst.ID, donor.ID); err != nil {
+		return false, err
 	}
 	dst.Stems = append([]string{}, donor.Stems...)
 	dst.Status = StatusSucceeded

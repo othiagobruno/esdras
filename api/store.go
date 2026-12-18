@@ -214,6 +214,9 @@ func (s *Store) MoveSongs(ctx context.Context, from, to string) error {
 	if _, err := s.db.ExecContext(ctx, `UPDATE songs SET user_id = ?, updated_at = ? WHERE user_id = ?`, to, nowMs(), from); err != nil {
 		return err
 	}
+	if err := movePlaylists(ctx, s.db, from, to); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET owner = ? WHERE owner = ?`, to, from)
 	return err
 }
@@ -351,8 +354,8 @@ func (s *Store) DeleteSong(ctx context.Context, id string) error {
 func (s *Store) FindDonor(ctx context.Context, so *Song) (*Song, error) {
 	conds, args := []string{}, []any{StatusSucceeded, so.ID}
 	if so.Source == "youtube" && so.SourceID != "" {
-		conds = append(conds, `(source = 'youtube' AND source_id = ?)`)
-		args = append(args, so.SourceID)
+		conds = append(conds, `(source = 'youtube' AND source_id = ? AND (client_audio = 0 OR user_id = ?))`)
+		args = append(args, so.SourceID, so.UserID)
 	}
 	if so.ContentHash != "" {
 		conds = append(conds, `content_hash = ?`)
@@ -381,8 +384,8 @@ func (s *Store) FindDonor(ctx context.Context, so *Song) (*Song, error) {
 func (s *Store) SameAudioAhead(ctx context.Context, so *Song, kind string) (bool, error) {
 	conds, args := []string{}, []any{so.ID}
 	if so.Source == "youtube" && so.SourceID != "" {
-		conds = append(conds, `(o.source = 'youtube' AND o.source_id = ?)`)
-		args = append(args, so.SourceID)
+		conds = append(conds, `(o.source = 'youtube' AND o.source_id = ? AND (o.client_audio = 0 OR o.user_id = ?))`)
+		args = append(args, so.SourceID, so.UserID)
 	}
 	if so.ContentHash != "" {
 		conds = append(conds, `o.content_hash = ?`)

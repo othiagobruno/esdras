@@ -135,7 +135,11 @@ type importItem struct {
 func (a *App) youtubeImport(w http.ResponseWriter, r *http.Request) error {
 	u := currentUser(r)
 	var in struct {
-		Items []importItem `json:"items"`
+		Items    []importItem `json:"items"`
+		Playlist *struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"playlist"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		return err
@@ -154,15 +158,52 @@ func (a *App) youtubeImport(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	have := map[string]bool{}
+	known := map[string]*Song{} // vídeo -> música que já está na biblioteca
 	for _, s := range existing {
-		if s.Source == "youtube" && s.Status != StatusFailed {
+		if s.Source != "youtube" {
+			continue
+		}
+		if s.Status != StatusFailed {
 			have[s.SourceID] = true
+			known[s.SourceID] = s
+		} else if known[s.SourceID] == nil {
+			known[s.SourceID] = s
 		}
 	}
-	created := []*Song{}
+	playlistID := ""
+	if in.Playlist != nil && in.Playlist.ID != "" {
+		title := truncate(strings.TrimSpace(in.Playlist.Title), 120)
+		if title == "" {
+			title = "Playlist"
+		}
+		if playlistID, err = a.store.UpsertPlaylist(r.Context(), u.ID, truncate(in.Playlist.ID, 100), title); err != nil {
+			return err
+		}
+	}
+	// a música entra na playlist mesmo que já estivesse na biblioteca
+	place := func(s *Song, pos int) error {
+		if playlistID == "" {
+			return nil
+		}
+		return a.store.AddToPlaylist(r.Context(), playlistID, s.ID, int64(pos))
+	}
+	created, requeued := []*Song{}, []*Song{}
 	skipped := 0
 	now := nowMs()
-	for _, it := range in.Items {
+	for pos, it := range in.Items {
+		if s := known[it.ID]; s != nil {
+			if err := place(s, pos); err != nil {
+				return err
+			}
+			if !have[it.ID] { // tinha falhado: tenta de novo em vez de criar outra igual
+				have[it.ID] = true
+				if err := a.requeue(r.Context(), s); err != nil {
+					return err
+				}
+				requeued = append(requeued, s)
+				continue
+			}
+		}
 		if !videoIDRe.MatchString(it.ID) || have[it.ID] || it.DurationSec > int64(a.cfg.MaxDurationSec) {
 			skipped++
 			continue
@@ -183,6 +224,9 @@ func (a *App) youtubeImport(w http.ResponseWriter, r *http.Request) error {
 		if err := a.store.CreateSong(r.Context(), s); err != nil {
 			return err
 		}
+		if err := place(s, pos); err != nil {
+			return err
+		}
 		created = append(created, s)
 	}
 	if len(created) > 0 {
@@ -190,6 +234,7 @@ func (a *App) youtubeImport(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	created = append(created, requeued...)
 	base, qv := a.base(r), a.queueViewFor(r.Context(), created...)
 	out := make([]songJSON, 0, len(created))
 	for _, s := range created {
@@ -380,9 +425,12 @@ func (a *App) downloadFailed(ctx context.Context, s *Song, j *Job, err error) ou
 			msg = "O YouTube não liberou o download depois de várias tentativas. Tente de novo mais tarde."
 			if reason == "bot" {
 				// o IP do servidor está marcado: esperar não resolve, enviar o arquivo sim
-				msg = "O YouTube está bloqueando os downloads do servidor. Envie o arquivo de áudio pelo app enquanto isso."
+				msg = "O YouTube bloqueou o download pelo servidor. Abra o Esdras no Mac, na mesma conta: ele baixa pela sua conexão."
 			}
 			a.pauseDownloads(reason)
+		}
+		if cur, err := a.store.SongByID(ctx, s.ID); err != nil || cur == nil || cur.Status != StatusDownloading {
+			return done // o app do Mac entregou o áudio enquanto o servidor tentava
 		}
 		a.failSong(ctx, s, msg, "Falha ao baixar do YouTube.")
 		return done
@@ -419,6 +467,9 @@ func retryDetail(reason string, attempt, max, inSec int64) string {
 		wait = fmt.Sprintf("%d min", (inSec+30)/60)
 	case inSec > 0:
 		wait = fmt.Sprintf("%d s", inSec)
+	}
+	if reason == "bot" || reason == "rate_limited" {
+		return "O YouTube bloqueou o download pelo servidor. Abra o Esdras no Mac, na mesma conta, para baixar agora."
 	}
 	cause := "O download falhou por um instante."
 	if youtubeAsked(reason) {

@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { FlatList, Pressable, RefreshControl, StyleSheet, useWindowDimensions, View } from 'react-native';
 
+import { PlaylistCard } from '@/components/PlaylistCard';
 import { SongCard, SongTile } from '@/components/SongCard';
 import { Button, EmptyState, Field, IconButton, LargeTitle, Loading, Screen, T, useTabBarSpace } from '@/components/ui';
 import { C, R, S } from '@/constants/theme';
@@ -12,8 +13,7 @@ import { deleteSongCache } from '@/lib/cache';
 import { useSession } from '@/lib/session';
 import { SIDEBAR_WIDTH, useDesktop } from '@/lib/platform';
 import { confirm, notify } from '@/lib/dialog';
-
-const isPending = (s: Song) => s.status === 'downloading' || s.status === 'processing' || s.status === 'uploaded';
+import { groupByPlaylist, isPending } from '@/lib/playlists';
 
 export default function LibraryScreen() {
   const qc = useQueryClient();
@@ -42,11 +42,13 @@ export default function LibraryScreen() {
     onError: (e) => notify('Não foi possível excluir', errorMessage(e)),
   });
 
-  const filtered = useMemo(() => {
+  // a busca olha todas as músicas; sem busca, as de playlists ficam dentro delas
+  const { playlists, filtered } = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = songs.data ?? [];
-    if (!q) return list;
-    return list.filter((s) => `${s.title} ${s.artist}`.toLowerCase().includes(q));
+    if (q) return { playlists: [], filtered: list.filter((s) => `${s.title} ${s.artist}`.toLowerCase().includes(q)) };
+    const g = groupByPlaylist(list);
+    return { playlists: g.playlists, filtered: g.loose };
   }, [songs.data, search]);
 
   const count = songs.data?.length ?? 0;
@@ -109,6 +111,23 @@ export default function LibraryScreen() {
           <Ionicons name="chevron-forward" size={16} color={C.textMute} />
         </Pressable>
       )}
+      {playlists.length > 0 && (
+        <View style={{ paddingBottom: S.lg }}>
+          <T variant="h2" style={styles.section}>
+            Playlists
+          </T>
+          <View style={cols > 1 ? { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: S.lg } : { paddingHorizontal: S.sm, gap: 2 }}>
+            {playlists.map((p) => (
+              <PlaylistCard key={p.id} playlist={p} tile={cols > 1 ? tile : undefined} onPress={() => router.push(`/playlist/${p.id}`)} />
+            ))}
+          </View>
+        </View>
+      )}
+      {playlists.length > 0 && filtered.length > 0 && (
+        <T variant="h2" style={styles.section}>
+          Outras músicas
+        </T>
+      )}
     </View>
   );
 
@@ -144,7 +163,7 @@ export default function LibraryScreen() {
               <T variant="dim" style={{ textAlign: 'center', marginTop: S.xl }}>
                 Nada encontrado para “{search}”.
               </T>
-            ) : (
+            ) : playlists.length > 0 ? undefined : (
               <EmptyState
                 icon="musical-notes"
                 title="Comece pela primeira música"
@@ -181,6 +200,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.surface2,
     maxWidth: 640,
   },
+  section: { paddingHorizontal: S.lg, paddingBottom: S.sm },
   failBanner: { borderWidth: 1, borderColor: C.borderStrong },
   list: { flexGrow: 1, width: '100%', maxWidth: 1400, alignSelf: 'center' },
 });

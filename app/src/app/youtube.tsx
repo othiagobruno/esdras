@@ -39,15 +39,16 @@ export default function YouTubeScreen() {
   const selected = useMemo(() => picked ?? new Set(importable.slice(0, MAX_IMPORT).map((e) => e.id)), [picked, importable]);
 
   const doImport = useMutation({
-    mutationFn: (items: YouTubeEntry[]) => api.youtubeImport(items),
+    mutationFn: (items: YouTubeEntry[]) =>
+      api.youtubeImport(items, resolved.data?.kind === 'playlist' ? { id: resolved.data.id, title: resolved.data.title } : undefined),
     onSuccess: async (r) => {
       await qc.invalidateQueries({ queryKey: ['songs'] });
-      if (r.songs.length === 1) {
+      if (r.songs.length === 1 && resolved.data?.kind !== 'playlist') {
         router.replace(`/song/${r.songs[0].id}`);
       } else {
         router.dismissTo('/');
       }
-      if (r.skipped > 0) notify('Importação iniciada', `${r.skipped} música(s) já estavam na biblioteca ou eram longas demais e foram puladas.`);
+      if (r.skipped > 0) notify('Importação iniciada', `${r.skipped} música(s) já estavam na biblioteca ou eram longas demais e não foram baixadas de novo.`);
     },
     onError: (e) => notify('Não foi possível importar', errorMessage(e)),
   });

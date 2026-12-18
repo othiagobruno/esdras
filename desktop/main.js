@@ -1,8 +1,10 @@
 // Esdras para Mac — janela Electron que carrega o build web do app Expo.
-const { app, BrowserWindow, Menu, nativeTheme, net, protocol, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, protocol, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
+
+const { YtDl } = require('./ytdl.js');
 
 const WEB_DIR = path.join(__dirname, 'web');
 const SCHEME = 'app';
@@ -62,6 +64,18 @@ function createWindow() {
   return win;
 }
 
+// Downloads do YouTube pedidos pelo app web. Só a nossa própria página pode pedir.
+function handleYouTube() {
+  const ytdl = new YtDl(path.join(app.getPath('userData'), 'ytdl'), process.execPath);
+  const guard = (fn) => (event, arg) => {
+    if (!event.senderFrame?.url.startsWith(`${SCHEME}://${HOST}/`)) throw new Error('origem não permitida');
+    return fn(arg);
+  };
+  ipcMain.handle('youtube:download', guard((id) => ytdl.download(id)));
+  ipcMain.handle('youtube:resolve', guard((url) => ytdl.resolve(url)));
+  app.on('before-quit', () => ytdl.stop());
+}
+
 function buildMenu() {
   const template = [
     { role: 'appMenu' },
@@ -93,6 +107,7 @@ app.whenReady().then(() => {
   });
 
   buildMenu();
+  handleYouTube();
   createWindow();
 
   app.on('activate', () => {

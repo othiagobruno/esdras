@@ -8,6 +8,7 @@
   "scripts": {
     "build:web": "node scripts/build-web.mjs",
     "start": "electron .",
+    "test": "node --test",
     "dev": "npm run build:web && electron .",
     "dist:mac": "npm run build:web && electron-builder --mac --publish never",
     "pack": "npm run build:web && electron-builder --mac --dir"
@@ -18,6 +19,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "ytdl.js",
       "web/**/*"
     ],
     "directories": {

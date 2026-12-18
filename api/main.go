@@ -112,6 +112,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("PATCH /v1/songs/{id}", a.wrap(a.auth(a.updateSong)))
 	mux.HandleFunc("DELETE /v1/songs/{id}", a.wrap(a.auth(a.deleteSong)))
 	mux.HandleFunc("POST /v1/songs/{id}/retry", a.wrap(a.auth(a.retrySong)))
+	mux.HandleFunc("POST /v1/songs/{id}/audio", a.wrap(a.auth(a.deliverAudio)))
+	mux.HandleFunc("POST /v1/songs/{id}/audio-failed", a.wrap(a.auth(a.audioFailed)))
 	mux.HandleFunc("POST /v1/songs/retry-failed", a.wrap(a.auth(a.retryFailedSongs)))
 
 	// tom e mix renderizados no servidor

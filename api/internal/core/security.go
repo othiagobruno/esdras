@@ -110,9 +110,15 @@ func SignFile(secret, key string, exp int64) string {
 	return hex.EncodeToString(hmacSHA256(secret, "file|"+key+"|"+strconv.FormatInt(exp, 10)))
 }
 
-// SignedFileURL returns a temporary URL to download an R2 object through this Worker.
+// SignedFileURL devolve um link temporário para baixar um arquivo pela API.
+//
+// A validade é arredondada para cima em blocos de 1 hora: quem pede o link várias vezes dentro
+// da mesma hora recebe exatamente a mesma URL, então o cache HTTP do app e do navegador funciona
+// (um link novo a cada pedido obrigaria a baixar o mesmo áudio de novo).
 func SignedFileURL(base, secret, key string, ttl time.Duration) string {
+	const bucket = int64(3600)
 	exp := time.Now().Add(ttl).Unix()
+	exp += bucket - exp%bucket
 	q := url.Values{}
 	q.Set("exp", strconv.FormatInt(exp, 10))
 	q.Set("sig", SignFile(secret, key, exp))
@@ -125,8 +131,4 @@ func VerifyFileSig(secret, key, expStr, sig string) bool {
 		return false
 	}
 	return hmac.Equal([]byte(sig), []byte(SignFile(secret, key, exp)))
-}
-
-func SignWebhook(secret, songID string) string {
-	return hex.EncodeToString(hmacSHA256(secret, "webhook|"+songID))
 }

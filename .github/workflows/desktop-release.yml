@@ -42,7 +42,7 @@ jobs:
       id-token: write # atestado de origem (Sigstore)
       attestations: write
     env:
-      EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL || 'https://esdras-api.inside-tech.workers.dev' }}
+      EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL || 'https://api-o45p.qhost.dev' }}
     steps:
       - uses: actions/checkout@v7
 

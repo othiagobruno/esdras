@@ -20,10 +20,7 @@ func currentUser(r *http.Request) *User { return r.Context().Value(userKey).(*Us
 // auth requires a valid Bearer token and loads the user into the request context.
 func (a *App) auth(next handlerFunc) handlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		cfg := loadConfig()
-		if cfg.JWTSecret == "" {
-			return errInternal(errString("JWT_SECRET não configurado"))
-		}
+		cfg := a.cfg
 		h := r.Header.Get("Authorization")
 		token, ok := strings.CutPrefix(h, "Bearer ")
 		if !ok || token == "" {
@@ -73,10 +70,7 @@ func (a *App) session(w http.ResponseWriter, r *http.Request) error {
 	if len(in.DeviceID) < 32 || len(in.DeviceID) > 128 {
 		return errBadRequest("identificador do aparelho inválido")
 	}
-	cfg := loadConfig()
-	if cfg.JWTSecret == "" {
-		return errInternal(errString("JWT_SECRET não configurado"))
-	}
+	cfg := a.cfg
 	handle := deviceHandle(in.DeviceID)
 	u, err := a.store.UserByDevice(r.Context(), handle)
 	if err != nil {

@@ -10,13 +10,13 @@ import (
 	"net/http"
 	"net/mail"
 	"strings"
+	"time"
 
 	"github.com/esdras/esdras-api/internal/core"
-	"github.com/syumai/workers-go/cloudflare/fetch"
 )
 
 // Contas com e-mail e senha usando o Firebase Authentication (API REST do Identity Toolkit).
-// O app nunca precisa do SDK do Firebase: manda e-mail/senha para cá, o Worker fala com o
+// O app nunca precisa do SDK do Firebase: manda e-mail/senha para cá, a API fala com o
 // Google por HTTPS e, com o resultado, vincula a biblioteca do aparelho à conta.
 
 const identityToolkit = "https://identitytoolkit.googleapis.com/v1/accounts:"
@@ -26,20 +26,23 @@ type firebaseUser struct {
 	Email   string `json:"email"`
 }
 
-func firebaseCall(ctx context.Context, method string, body any, out any) error {
-	cfg := loadConfig()
+func (a *App) firebaseCall(ctx context.Context, method string, body any, out any) error {
+	cfg := a.cfg
 	if cfg.FirebaseAPIKey == "" {
 		return &apiError{Status: http.StatusServiceUnavailable, Code: "accounts_unavailable", Message: "O login com e-mail ainda não está configurado no servidor."}
 	}
 	b, _ := json.Marshal(body)
-	req, err := fetch.NewRequest(ctx, http.MethodPost, identityToolkit+method+"?key="+cfg.FirebaseAPIKey, bytes.NewReader(b))
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, identityToolkit+method+"?key="+cfg.FirebaseAPIKey, bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := fetch.NewClient().Do(req, nil)
+	res, err := a.http.Do(req)
 	if err != nil {
-		return err
+		log.Printf("firebase: %v", err)
+		return &apiError{Status: http.StatusServiceUnavailable, Code: "auth_error", Message: "Não foi possível entrar agora. Tente novamente."}
 	}
 	defer res.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -75,7 +78,7 @@ func firebaseError(code string) error {
 	}[c]
 	if msg == "" {
 		log.Printf("firebase: %s", code)
-		return &apiError{Status: http.StatusBadGateway, Code: "auth_error", Message: "Não foi possível entrar agora. Tente novamente."}
+		return &apiError{Status: http.StatusServiceUnavailable, Code: "auth_error", Message: "Não foi possível entrar agora. Tente novamente."}
 	}
 	status := http.StatusBadRequest
 	if c == "EMAIL_NOT_FOUND" || c == "INVALID_PASSWORD" || c == "INVALID_LOGIN_CREDENTIALS" {
@@ -87,7 +90,7 @@ func firebaseError(code string) error {
 // POST /v1/auth/login {email, password, mode: "signin"|"signup", deviceId}
 // Exige a sessão do aparelho: as músicas dele passam para a conta.
 func (a *App) accountLogin(w http.ResponseWriter, r *http.Request) error {
-	cfg := loadConfig()
+	cfg := a.cfg
 	cur := currentUser(r)
 	var in struct {
 		Email    string `json:"email"`
@@ -122,7 +125,7 @@ func (a *App) accountLogin(w http.ResponseWriter, r *http.Request) error {
 		method = "signUp"
 	}
 	var fu firebaseUser
-	if err := firebaseCall(r.Context(), method, map[string]any{"email": in.Email, "password": in.Password, "returnSecureToken": true}, &fu); err != nil {
+	if err := a.firebaseCall(r.Context(), method, map[string]any{"email": in.Email, "password": in.Password, "returnSecureToken": true}, &fu); err != nil {
 		return err
 	}
 	if fu.LocalID == "" {
@@ -187,7 +190,7 @@ func (a *App) accountReset(w http.ResponseWriter, r *http.Request) error {
 	if _, err := mail.ParseAddress(in.Email); err != nil {
 		return errBadRequest("E-mail inválido.")
 	}
-	err := firebaseCall(r.Context(), "sendOobCode", map[string]any{"requestType": "PASSWORD_RESET", "email": in.Email}, nil)
+	err := a.firebaseCall(r.Context(), "sendOobCode", map[string]any{"requestType": "PASSWORD_RESET", "email": in.Email}, nil)
 	var ae *apiError
 	if err != nil && !(errors.As(err, &ae) && ae.Code == "auth_email_not_found") {
 		return err

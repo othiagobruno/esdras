@@ -57,15 +57,11 @@ func TestFileSignature(t *testing.T) {
 	}
 }
 
-func TestPredictionParsing(t *testing.T) {
-	var p Prediction
-	_ = json.Unmarshal([]byte(`{"id":"p1","status":"succeeded","logs":"  5%|#  | 1/20\n 87%|#####| 17/20\n","output":{"vocals":"https://a/v.mp3","guitar":null,"drums":"https://a/d.mp3"}}`), &p)
-	if p.Progress() != 87 {
-		t.Fatalf("progress %d", p.Progress())
-	}
-	o := p.Outputs()
-	if len(o) != 2 || o["vocals"] == "" || o["drums"] == "" {
-		t.Fatalf("outputs %v", o)
+func TestFileURLIsStable(t *testing.T) {
+	a := SignedFileURL("https://x", "k", "stems/a/vocals.mp3", time.Hour)
+	b := SignedFileURL("https://x", "k", "stems/a/vocals.mp3", time.Hour)
+	if a != b {
+		t.Fatalf("o link deveria ser o mesmo dentro da hora:\n%s\n%s", a, b)
 	}
 }
 

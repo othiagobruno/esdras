@@ -1,4 +1,5 @@
-# Container que resolve e baixa áudio de links do YouTube / YouTube Music com yt-dlp.
+# Serviço de mídia do Esdras: baixa áudio do YouTube / YouTube Music (yt-dlp) e processa áudio
+# (ffmpeg + rubberband: mudança de tom e mixagem).
 
 # Provedor de PO Token (bgutil-ytdlp-pot-provider), compilado do código-fonte.
 # O YouTube exige esse token de alguns clientes; sem ele o servidor cai mais vezes na
@@ -34,9 +35,13 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY server.py /app/server.py
 WORKDIR /app
-ENV PORT=8080 PYTHONUNBUFFERED=1 \
+# O provedor de PO Token (Node) só é ligado enquanto há downloads; a memória dele tem teto.
+# YTDLP_AUTO_UPDATE=1: uma vez por dia o serviço procura uma versão nova do yt-dlp (o YouTube muda
+# sempre) e se reinicia sozinho quando está ocioso. Ponha 0 para atualizar só a cada deploy.
+ENV PORT=8080 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 MALLOC_ARENA_MAX=2 \
+    YTDLP_AUTO_UPDATE=1 \
     POT_PROVIDER_URL=http://127.0.0.1:4416 \
     POT_PROVIDER_CWD=/opt/bgutil \
-    POT_PROVIDER_CMD="test -f /opt/bgutil/build/main.js && exec node /opt/bgutil/build/main.js"
+    POT_PROVIDER_CMD="test -f /opt/bgutil/build/main.js && exec node --max-old-space-size=256 /opt/bgutil/build/main.js"
 EXPOSE 8080
 CMD ["python", "server.py"]

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -32,7 +33,8 @@ func errConflict(msg string) *apiError {
 	return &apiError{Status: http.StatusConflict, Code: "conflict", Message: msg}
 }
 func errInternal(err error) *apiError {
-	return &apiError{Status: http.StatusInternalServerError, Code: "internal", Message: "Erro interno: " + err.Error()}
+	log.Printf("erro interno: %v", err)
+	return &apiError{Status: http.StatusInternalServerError, Code: "internal", Message: "Erro interno. Tente novamente."}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -46,15 +48,17 @@ func writeError(w http.ResponseWriter, err error) {
 	if !errors.As(err, &ae) {
 		ae = errInternal(err)
 	}
-	writeJSON(w, ae.Status, map[string]any{"error": ae})
+	status := ae.Status
+	if status == http.StatusBadGateway || status == http.StatusGatewayTimeout {
+		// proxies na frente da API trocam o corpo de respostas 502/504 por uma página própria,
+		// e o app ficaria sem a mensagem de erro
+		status = http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, map[string]any{"error": ae})
 }
 
 func readJSON(r *http.Request, v any) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
-		return errBadRequest("corpo da requisição inválido")
-	}
-	if err := json.Unmarshal(body, v); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v); err != nil {
 		return errBadRequest("JSON inválido")
 	}
 	return nil
@@ -76,7 +80,8 @@ func withCORS(next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
-		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Filename, X-Title, X-Artist")
+		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, X-Filename, X-Title, X-Artist")
+		h.Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, ETag")
 		h.Set("Access-Control-Max-Age", "86400")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

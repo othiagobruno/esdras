@@ -6,6 +6,10 @@ type DesktopBridge = {
     { ok: true; ext: string; data: Uint8Array<ArrayBuffer> } | { ok: false; message: string; permanent: boolean }
   >;
   youtubeResolve?: (url: string) => Promise<{ ok: true; result: unknown } | { ok: false; message: string }>;
+  /** Este app traz o separador de faixas na GPU (desktop/separator). */
+  separator?: boolean;
+  /** Evita que o macOS adormeça o app no meio de uma separação. */
+  keepAwake?: (on: boolean) => void;
 };
 
 /** Ponte com o app do Mac (Electron expõe window.esdrasDesktop no preload). */
@@ -17,6 +21,9 @@ export const isDesktopShell = !!desktopBridge;
 
 /** Este aparelho baixa do YouTube sozinho, sem depender do servidor. */
 export const downloadsHere = !!desktopBridge?.youtubeDownload;
+
+/** Este aparelho separa as faixas sozinho; o servidor fica de reserva. */
+export const separatesHere = !!desktopBridge?.separator;
 
 export const SIDEBAR_WIDTH = 252;
 

@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld('esdrasDesktop', {
   // YouTube pela conexão deste Mac (ver ytdl.js)
   youtubeDownload: (id) => ipcRenderer.invoke('youtube:download', id),
   youtubeResolve: (url) => ipcRenderer.invoke('youtube:resolve', url),
+  // separação das faixas na GPU (ver separator/)
+  separator: process.argv.includes('--esdras-separator'),
+  keepAwake: (on) => ipcRenderer.send('separator:busy', !!on),
 });
 
 // A barra de título fica oculta (titleBarStyle: hiddenInset). O app marca as áreas de

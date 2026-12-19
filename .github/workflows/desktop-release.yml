@@ -69,6 +69,25 @@ jobs:
           npm ci --prefix app --no-audit --no-fund
           npm ci --prefix desktop --no-audit --no-fund
 
+      # o modelo do separador (60 MB) não fica no git: é gerado uma vez e guardado no cache
+      - name: Modelo do separador (cache)
+        id: model
+        uses: actions/cache@v6
+        with:
+          path: desktop/separator/model.onnx
+          key: separator-model-${{ hashFiles('desktop/scripts/export-model.py', 'desktop/scripts/model-requirements.txt') }}
+
+      - if: steps.model.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Modelo do separador (gerar)
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          pip install --quiet -r desktop/scripts/model-requirements.txt
+          python desktop/scripts/export-model.py
+
       - name: Build do app (web)
         working-directory: desktop
         run: npm run build:web

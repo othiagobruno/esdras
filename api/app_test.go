@@ -27,6 +27,7 @@ type fakeSeparator struct {
 	started  atomic.Int32
 	deleted  atomic.Int32
 	inputLen atomic.Int64
+	hold     atomic.Bool // enquanto ligado, nenhuma separação termina
 }
 
 func (f *fakeSeparator) handler() http.Handler {
@@ -68,8 +69,8 @@ func (f *fakeSeparator) handler() http.Handler {
 		switch {
 		case !ok:
 			w.WriteHeader(404)
-		case n < 2:
-			json.NewEncoder(w).Encode(map[string]any{"state": "running", "progress": 40 * (n + 1)})
+		case n < 2 || f.hold.Load():
+			json.NewEncoder(w).Encode(map[string]any{"state": "running", "progress": 40 * min(n+1, 2)})
 		default:
 			json.NewEncoder(w).Encode(map[string]any{"state": "done", "progress": 100, "stems": stemOrder,
 				"bpm": 120.4, "key": "F#m", "durationSec": 3.2})

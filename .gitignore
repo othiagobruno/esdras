@@ -23,3 +23,7 @@ firebase-debug.log
 
 # sistema
 .DS_Store
+desktop/separator/ort*
+desktop/separator/mp3.mjs
+desktop/separator/model.onnx
+.modelenv/

@@ -158,9 +158,10 @@ func (s *Store) MarkClientAudio(ctx context.Context, id string) error {
 	return err
 }
 
-// InheritClientAudio: quem reaproveita um áudio vindo de um app herda a mesma restrição.
+// InheritClientAudio: quem reaproveita áudio ou faixas vindos de um app herda a mesma restrição.
 func (s *Store) InheritClientAudio(ctx context.Context, dst, donor string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE songs SET client_audio = 1
-		WHERE id = ? AND (SELECT client_audio FROM songs WHERE id = ?) = 1`, dst, donor)
+	_, err := s.db.ExecContext(ctx, `UPDATE songs SET
+		client_audio = MAX(client_audio, (SELECT client_audio FROM songs WHERE id = ?)),
+		client_stems = (SELECT client_stems FROM songs WHERE id = ?) WHERE id = ?`, donor, donor, dst)
 	return err
 }

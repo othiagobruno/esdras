@@ -32,6 +32,8 @@ type App struct {
 	// pausa geral dos downloads depois de uma falha temporária (ver pauseDownloads)
 	dlPause  atomic.Int64 // até quando (ms)
 	dlStreak atomic.Int32 // falhas seguidas
+
+	macs macWatch // Macs que estão separando as próprias músicas (ver macseparate.go)
 }
 
 func main() {
@@ -114,6 +116,11 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /v1/songs/{id}/retry", a.wrap(a.auth(a.retrySong)))
 	mux.HandleFunc("POST /v1/songs/{id}/audio", a.wrap(a.auth(a.deliverAudio)))
 	mux.HandleFunc("POST /v1/songs/{id}/audio-failed", a.wrap(a.auth(a.audioFailed)))
+	mux.HandleFunc("POST /v1/songs/{id}/separation", a.wrap(a.auth(a.claimSeparation)))
+	mux.HandleFunc("POST /v1/songs/{id}/separation/{lease}/renew", a.wrap(a.auth(a.renewSeparation)))
+	mux.HandleFunc("POST /v1/songs/{id}/separation/{lease}/stems/{stem}", a.wrap(a.auth(a.receiveStem)))
+	mux.HandleFunc("POST /v1/songs/{id}/separation/{lease}/finish", a.wrap(a.auth(a.finishSeparation)))
+	mux.HandleFunc("POST /v1/songs/{id}/separation/{lease}/release", a.wrap(a.auth(a.releaseSeparation)))
 	mux.HandleFunc("POST /v1/songs/retry-failed", a.wrap(a.auth(a.retryFailedSongs)))
 
 	// tom e mix renderizados no servidor

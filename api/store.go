@@ -364,8 +364,10 @@ func (s *Store) FindDonor(ctx context.Context, so *Song) (*Song, error) {
 	if len(conds) == 0 {
 		return nil, nil
 	}
+	args = append(args, so.UserID)
 	d, err := scanSong(s.db.QueryRowContext(ctx, `SELECT `+songCols+` FROM songs
-		WHERE status = ? AND id != ? AND (`+strings.Join(conds, " OR ")+`) ORDER BY updated_at DESC LIMIT 1`, args...))
+		WHERE status = ? AND id != ? AND (`+strings.Join(conds, " OR ")+`)
+		AND (client_stems = 0 OR user_id = ?) ORDER BY updated_at DESC LIMIT 1`, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -10,10 +10,11 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { DragRegion } from '@/components/DragRegion';
 import { MacDownloader } from '@/components/MacDownloader';
+import { MacSeparator } from '@/components/MacSeparator';
 import { Sidebar } from '@/components/Sidebar';
 import { Button, EmptyState, Loading } from '@/components/ui';
 import { C } from '@/constants/theme';
-import { downloadsHere, isDesktopShell, useDesktop } from '@/lib/platform';
+import { downloadsHere, isDesktopShell, separatesHere, useDesktop } from '@/lib/platform';
 import { SessionProvider, useSession } from '@/lib/session';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -71,18 +72,23 @@ function Gate() {
       />
     </Stack>
   );
-  const downloader = downloadsHere ? <MacDownloader /> : null;
+  const workers = (
+    <>
+      {downloadsHere && <MacDownloader />}
+      {separatesHere && <MacSeparator />}
+    </>
+  );
   if (!desktop)
     return (
       <>
-        {downloader}
+        {workers}
         {stack}
       </>
     );
   // Mac / web largo: barra lateral fixa + conteúdo
   return (
     <View style={{ flex: 1, flexDirection: 'row' }}>
-      {downloader}
+      {workers}
       <Sidebar />
       <View style={{ flex: 1, backgroundColor: C.bg }}>
         <DragRegion />

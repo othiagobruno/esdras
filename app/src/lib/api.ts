@@ -185,6 +185,23 @@ export const api = {
     // 409: o áudio já chegou por outro caminho
     if (!res.ok && res.status !== 409) throw await parseError(res.status, await res.text());
   },
+  /** Pega a música para separar neste Mac. Sem `lease`: já ficou pronta reaproveitando outra igual. */
+  claimSeparation: (id: string) => request<{ lease: string; song: Song }>('POST', `/v1/songs/${id}/separation`),
+  renewSeparation: (id: string, lease: string, progress: number) =>
+    request<{ ok: boolean }>('POST', `/v1/songs/${id}/separation/${lease}/renew`, { progress }),
+  async uploadStem(id: string, lease: string, stem: string, data: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<void> {
+    const res = await fetch(`${API_URL}/v1/songs/${id}/separation/${lease}/stems/${stem}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken ?? ''}`, 'Content-Type': 'audio/mpeg' },
+      body: data,
+      signal,
+    });
+    if (!res.ok) throw await parseError(res.status, await res.text());
+  },
+  finishSeparation: (id: string, lease: string, data: { bpm: number; key: string; durationSec: number }) =>
+    request<{ song: Song }>('POST', `/v1/songs/${id}/separation/${lease}/finish`, data),
+  releaseSeparation: (id: string, lease: string, unsupported: boolean) =>
+    request<{ ok: boolean }>('POST', `/v1/songs/${id}/separation/${lease}/release`, { unsupported }),
   audioFailed: (id: string, message: string) => request<{ ok: boolean }>('POST', `/v1/songs/${id}/audio-failed`, { message }),
   youtubeImport: (items: YouTubeEntry[], playlist?: { id: string; title: string }) =>
     request<{ songs: Song[]; skipped: number }>('POST', '/v1/youtube/import', {

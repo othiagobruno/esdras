@@ -122,6 +122,11 @@ func (a *App) runSeparate(ctx context.Context, j *Job) outcome {
 	} else if ok {
 		return done
 	}
+	// o Mac desta pessoa está separando: deixa a música para ele, que é muito mais rápido
+	if j.Payload != serverOnly && a.macs.active(s.UserID) {
+		return retryIn(macDeferCheck, j.Attempts)
+	}
+	a.files.DeleteTree("stems/" + s.ID) // sobras de um envio interrompido
 	// o mesmo áudio já está sendo separado para outra música: espera e reaproveita
 	if busy, _ := a.store.SameAudioAhead(ctx, s, kindSeparate); busy {
 		return retryIn(leaderWait, j.Attempts)
@@ -148,16 +153,20 @@ func (a *App) runSeparate(ctx context.Context, j *Job) outcome {
 	}
 	st, err := submit()
 	var (
-		downSince   time.Time
-		lastChange  = time.Now()
-		lastSeen    = [3]int64{-1, -1, -1}
-		lastSaved   = int64(-1)
-		resubmits   = 0
-		sinceLookup = 0
+		downSince  time.Time
+		lastChange = time.Now()
+		lastSeen   = [3]int64{-1, -1, -1}
+		lastSaved  = int64(-1)
+		resubmits  = 0
 	)
 	tick := time.NewTicker(sepPoll)
 	defer tick.Stop()
 	for {
+		// a música pode ter sido apagada, ou o Mac da pessoa pode ter assumido
+		if ours, lookupErr := a.store.SeparationIsOurs(ctx, s.ID); lookupErr == nil && !ours {
+			a.cancelSeparation(s.ID)
+			return done
+		}
 		switch {
 		case ctx.Err() != nil:
 			return done // o servidor está parando: a música volta à fila na próxima partida
@@ -208,14 +217,6 @@ func (a *App) runSeparate(ctx context.Context, j *Job) outcome {
 			return done
 		case <-tick.C:
 		}
-		// de tempos em tempos confere se a música ainda existe (pode ter sido apagada)
-		if sinceLookup++; sinceLookup >= 5 {
-			sinceLookup = 0
-			if cur, err := a.store.SongByID(ctx, s.ID); err == nil && (cur == nil || cur.Status != StatusProcessing) {
-				a.cancelSeparation(s.ID)
-				return done
-			}
-		}
 		st, err = a.sepState(ctx, http.MethodGet, "/jobs/"+s.ID, nil)
 	}
 }
@@ -223,6 +224,9 @@ func (a *App) runSeparate(ctx context.Context, j *Job) outcome {
 // separationInterrupted recoloca a música na fila (até sepMaxAttempts) ou desiste com a mensagem.
 func (a *App) separationInterrupted(ctx context.Context, s *Song, j *Job, msg string) outcome {
 	if ctx.Err() != nil {
+		return done
+	}
+	if ours, err := a.store.SeparationIsOurs(ctx, s.ID); err == nil && !ours {
 		return done
 	}
 	attempt := j.Attempts + 1
@@ -249,6 +253,9 @@ func (a *App) collectStems(ctx context.Context, s *Song, j *Job, st *sepStatus, 
 			continue
 		}
 		if err := a.fetchStem(ctx, s.ID, name); err != nil {
+			if ours, lookupErr := a.store.SeparationIsOurs(ctx, s.ID); lookupErr == nil && !ours {
+				return done // o Mac assumiu: as faixas agora são dele
+			}
 			log.Printf("buscar faixa %s de %s: %v", name, s.ID, err)
 			a.files.DeleteTree("stems/" + s.ID)
 			return a.separationInterrupted(ctx, s, j, "Não foi possível guardar as faixas. Toque em tentar de novo.")
@@ -271,19 +278,27 @@ func (a *App) collectStems(ctx context.Context, s *Song, j *Job, st *sepStatus, 
 	if cur.Status != StatusProcessing {
 		return done
 	}
-	cur.Stems = stems
-	cur.Status = StatusSucceeded
-	cur.Progress = 100
-	cur.Error = ""
-	cur.Detail = ""
-	cur.Restarts = 0
-	if cur.DurationSec == 0 && st.DurationSec > 0 {
-		cur.DurationSec = int64(math.Round(st.DurationSec))
-	}
-	if err := a.store.SaveSong(ctx, cur); err != nil {
+	if err := a.completeSong(ctx, cur, stems, st.BPM, st.Key, st.DurationSec); err != nil {
 		return retryIn(15*time.Second, j.Attempts)
 	}
-	bpm, key := st.BPM, st.Key
+	log.Printf("música %s separada em %s (%d faixas, %d s de áudio)", cur.ID, time.Since(started).Round(time.Second), len(stems), cur.DurationSec)
+	return done
+}
+
+// completeSong grava a música como pronta, com as faixas e as estimativas de andamento e tom.
+func (a *App) completeSong(ctx context.Context, s *Song, stems []string, bpm float64, key string, durationSec float64) error {
+	s.Stems = stems
+	s.Status = StatusSucceeded
+	s.Progress = 100
+	s.Error = ""
+	s.Detail = ""
+	s.Restarts = 0
+	if s.DurationSec == 0 && durationSec > 0 && durationSec < 24*3600 {
+		s.DurationSec = int64(math.Round(durationSec))
+	}
+	if err := a.store.SaveSong(ctx, s); err != nil {
+		return err
+	}
 	if bpm < 30 || bpm > 300 {
 		bpm = 0
 	}
@@ -291,10 +306,9 @@ func (a *App) collectStems(ctx context.Context, s *Song, j *Job, st *sepStatus, 
 		key = ""
 	}
 	if bpm > 0 || key != "" {
-		_ = a.store.FillSongAnalysis(ctx, cur.ID, math.Round(bpm), key)
+		_ = a.store.FillSongAnalysis(ctx, s.ID, math.Round(bpm), key)
 	}
-	log.Printf("música %s separada em %s (%d faixas, %d s de áudio)", cur.ID, time.Since(started).Round(time.Second), len(stems), cur.DurationSec)
-	return done
+	return nil
 }
 
 func (a *App) fetchStem(ctx context.Context, songID, name string) error {

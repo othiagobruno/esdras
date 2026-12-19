@@ -31,6 +31,7 @@ App (Expo Go / Mac) ──► api (Go)  ── volume /data: SQLite + áudio + s
 - **Sem login obrigatório:** cada aparelho gera um ID secreto (SecureStore) e troca por um token de sessão (`POST /v1/session`).
 - **Conta opcional (e-mail e senha):** Firebase Authentication no projeto `esdras-app-4ead` — a única dependência fora do qhost. O app manda e-mail/senha para `POST /v1/auth/login`; a API fala com o Identity Toolkit (`FIREBASE_API_KEY`, a chave Web pública) e passa a biblioteca do aparelho para a conta. Provedor ativado com `cd firebase && firebase deploy --only auth`.
 - **Separação:** upload → disco → fila → separador → seis faixas em MP3 (256 kbps), com progresso ao vivo, tom e andamento estimados.
+- **Separação no Mac:** com o app do Mac aberto, quem separa é a GPU dele, em segundos; o servidor fica de reserva — veja [Separação no Mac](#separação-no-mac).
 - **Sem trabalho repetido:** a mesma música (mesmo vídeo do YouTube ou mesmo arquivo, pelo sha256) é baixada e separada uma vez só; quem a importar depois recebe as faixas prontas na hora.
 - **Fila justa:** uma música por vez em cada etapa, alternando entre os usuários (uma playlist de 50 músicas não trava quem enviou uma só). Se o YouTube limitar o servidor, os downloads fazem uma pausa e voltam sozinhos.
 - **Tom:** renderizado no servidor (ffmpeg + rubberband, preservando formantes na voz) e guardado em cache por semitom.
@@ -143,6 +144,25 @@ Para o servidor também conseguir baixar, há três saídas, todas no serviço `
 
 Backup: tudo o que importa está no volume `/data` do `api` (`esdras.db`, `files/`, `secrets.json`).
 
+## Separação no Mac
+
+O app do Mac roda o mesmo modelo do servidor na GPU (WebGPU, pelo ONNX Runtime Web). Num M5 Max, uma música de 6min24 fica pronta em ~20 s mais o tempo de envio; o som é o mesmo do servidor (diferença abaixo de −70 dB antes do MP3).
+
+- O app pega as músicas da conta que esperam separação, inclusive as enviadas pelo celular, uma por vez, mesmo que o servidor já tenha começado. Enquanto o Mac trabalha, o servidor não começa as outras da mesma conta.
+- A posse tem prazo de 75 s, renovado pelo app. Se o Mac fechar, o prazo vence e o servidor separa.
+- Sem GPU compatível, com menos de 2× o tempo real ou em músicas acima de 20 minutos, o app devolve a música e o servidor separa.
+- Faixas feitas num Mac só são reaproveitadas para o próprio dono, porque o servidor não tem como conferi-las.
+
+O motor fica em [`desktop/separator/`](desktop/separator) (`worker.mjs`: modelo e blocos; `stem-worker.mjs`: uma faixa, do espectrograma ao MP3; `dsp.mjs`: STFT, tom e andamento) e precisa dar o mesmo resultado de [`engine.py`](separator/engine.py): mudou um, mude o outro. O modelo (60 MB) não fica no git; o workflow da release o gera e guarda no cache. Para gerar aqui:
+
+```bash
+python3.12 -m venv .modelenv && .modelenv/bin/pip install -r desktop/scripts/model-requirements.txt
+```
+
+```bash
+.modelenv/bin/python desktop/scripts/export-model.py
+```
+
 ## Releases do Mac
 
 Todo push na `main` roda [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml):
@@ -203,6 +223,11 @@ Para ver o que está publicado: `npx eas-cli@latest update:list --branch product
 | POST | `/v1/youtube/import` | `{items, playlist?: {id, title}}` → cria músicas (dentro da playlist) e enfileira downloads |
 | POST | `/v1/songs/{id}/audio` | áudio de um vídeo baixado pelo app do Mac (bytes; `X-Filename` dá a extensão) |
 | POST | `/v1/songs/{id}/audio-failed` | `{message}` → o Mac também não conseguiu baixar |
+| POST | `/v1/songs/{id}/separation` | o app do Mac pega a música para separar → `{lease, ttlSec, song}` (`409` se outro Mac está com ela) |
+| POST | `/v1/songs/{id}/separation/{lease}/renew` | `{progress}` → renova o prazo |
+| POST | `/v1/songs/{id}/separation/{lease}/stems/{stem}` | MP3 de uma faixa (bytes) |
+| POST | `/v1/songs/{id}/separation/{lease}/finish` | `{bpm, key, durationSec}` → conclui, com as seis faixas já enviadas |
+| POST | `/v1/songs/{id}/separation/{lease}/release` | `{unsupported}` → devolve: o servidor separa |
 | POST | `/v1/songs/retry-failed` | tentar de novo todas as que falharam |
 | GET | `/v1/files/{key}` | download por URL assinada (aceita `Range`) |
 | GET | `/v1/internal/stats` | filas, disco e carga do servidor (`X-Internal-Token`) |

@@ -6,7 +6,7 @@
   "main": "main.js",
   "private": true,
   "scripts": {
-    "build:web": "node scripts/build-web.mjs",
+    "build:web": "node scripts/build-web.mjs && node scripts/build-separator.mjs",
     "start": "electron .",
     "test": "node --test",
     "dev": "npm run build:web && electron .",
@@ -20,6 +20,7 @@
       "main.js",
       "preload.js",
       "ytdl.js",
+      "separator/**/*",
       "web/**/*"
     ],
     "directories": {
@@ -59,7 +60,9 @@
   },
   "devDependencies": {
     "electron": "^39.8.10",
-    "electron-builder": "^26.0.0"
+    "electron-builder": "^26.0.0",
+    "onnxruntime-web": "1.31.1",
+    "wasm-media-encoders": "0.7.0"
   },
   "allowScripts": {
     "electron@39.8.10": true

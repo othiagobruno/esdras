@@ -1,5 +1,5 @@
 // Esdras para Mac — janela Electron que carrega o build web do app Expo.
-const { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, protocol, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, powerSaveBlocker, protocol, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -7,6 +7,8 @@ const { pathToFileURL } = require('node:url');
 const { YtDl } = require('./ytdl.js');
 
 const WEB_DIR = path.join(__dirname, 'web');
+const SEPARATOR_DIR = path.join(__dirname, 'separator');
+const hasSeparator = fs.existsSync(path.join(SEPARATOR_DIR, 'model.onnx'));
 const SCHEME = 'app';
 const HOST = 'esdras';
 
@@ -18,6 +20,10 @@ protocol.registerSchemesAsPrivileged([
 
 function resolveFile(urlPath) {
   const clean = decodeURIComponent(urlPath.split('?')[0]).replace(/^\/+/, '');
+  if (clean.startsWith('separator/')) {
+    const file = path.normalize(path.join(__dirname, clean));
+    return file.startsWith(SEPARATOR_DIR + path.sep) && fs.existsSync(file) ? file : null;
+  }
   const target = path.normalize(path.join(WEB_DIR, clean));
   if (!target.startsWith(WEB_DIR)) return null; // impede sair da pasta
   if (clean && fs.existsSync(target) && fs.statSync(target).isFile()) return target;
@@ -43,6 +49,9 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // com a janela escondida a separação continua, e o prazo com o servidor é renovado na hora certa
+      backgroundThrottling: false,
+      additionalArguments: hasSeparator ? ['--esdras-separator'] : [],
     },
   });
 
@@ -74,6 +83,28 @@ function handleYouTube() {
   ipcMain.handle('youtube:download', guard((id) => ytdl.download(id)));
   ipcMain.handle('youtube:resolve', guard((url) => ytdl.resolve(url)));
   app.on('before-quit', () => ytdl.stop());
+}
+
+// Enquanto uma música é separada, o macOS não põe o app para dormir (a tela pode apagar).
+function handleSeparator() {
+  let blocker = null;
+  const watched = new WeakSet();
+  const set = (on) => {
+    if (on && blocker === null) blocker = powerSaveBlocker.start('prevent-app-suspension');
+    if (!on && blocker !== null) {
+      powerSaveBlocker.stop(blocker);
+      blocker = null;
+    }
+  };
+  ipcMain.on('separator:busy', (event, on) => {
+    if (!event.senderFrame?.url.startsWith(`${SCHEME}://${HOST}/`)) return;
+    set(on === true);
+    if (watched.has(event.sender)) return;
+    watched.add(event.sender);
+    // janela fechada ou recarregada no meio: ninguém mais vai avisar que acabou
+    event.sender.on('destroyed', () => set(false));
+    event.sender.on('did-start-loading', () => set(false));
+  });
 }
 
 function buildMenu() {
@@ -108,6 +139,7 @@ app.whenReady().then(() => {
 
   buildMenu();
   handleYouTube();
+  handleSeparator();
   createWindow();
 
   app.on('activate', () => {

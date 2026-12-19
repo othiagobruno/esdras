@@ -160,11 +160,12 @@ func (s *Store) nextJobDelay(ctx context.Context, kind string) (time.Duration, b
 }
 
 // QueuePositions devolve, para cada trabalho do tipo, quantos estão na frente dele
-// (os que já rodam contam; quem está rodando fica com 0). Simula o mesmo rodízio do ClaimJob.
+// (os que já rodam contam; quem está rodando fica com 0; os que um Mac está separando não entram). Simula o mesmo rodízio do ClaimJob.
 func (s *Store) QueuePositions(ctx context.Context, kind string) (map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT j.ref, j.owner, j.state, COALESCE(t.served_at, 0)
 		FROM jobs j LEFT JOIN queue_turns t ON t.kind = j.kind AND t.owner = j.owner
-		WHERE j.kind = ? ORDER BY j.created_at, j.id`, kind)
+		WHERE j.kind = ? AND NOT (j.state = 'queued' AND j.payload LIKE ? AND j.run_at > ?)
+		ORDER BY j.created_at, j.id`, kind, leasePrefix+"%", nowMs())
 	if err != nil {
 		return nil, err
 	}
